@@ -383,11 +383,11 @@ class Tensor(Momentum):
         self.local_max_it = 50
 
     def update_constitutive_state(self):
+        self._update_constitutive_cells(self._local_cells, self._q_blocks)
 
+    def _update_constitutive_cells(self, cells, blocks):
         """Local Newton solve with independent quadrature-point backtracking."""
         msh = self.sim.msh
-        cells = self._local_cells
-        blocks = self._q_blocks
         nqp = len(self.quad_points)
 
         q_values = self.dq.x.array.reshape(-1, 3)
