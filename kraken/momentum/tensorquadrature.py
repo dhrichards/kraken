@@ -6,7 +6,6 @@ import ufl
 import basix.ufl as bufl
 import numpy as np
 from kraken.numerics import maths_functions as mf
-from kraken.numerics import energy_splits as es
 from kraken.numerics import solvers
 from petsc4py import PETSc
 import basix
@@ -175,7 +174,8 @@ class Tensor(Momentum):
             (self.velocity - self.velocity_prev_time)
             / self.sim.params.dtstar
         )
-    def setup_momentum(self):
+
+    def _setup_history_expressions(self):
 
         # Reuse interpolation kernels and geometry-space storage. Expressions
         # read current coefficients and mesh coordinates at each evaluation.
@@ -192,17 +192,27 @@ class Tensor(Momentum):
         )
         self._mesh_displacement = fem.Function(self.V)
 
+    def _momentum_residual(self, internal_work, v):
+        """Add the body, boundary and inertia terms to the supplied stress work."""
+        p = self.sim.params
+        n = ufl.FacetNormal(self.sim.msh)
+        self.ρ = p.ρistar / self.area_ratio
+        f = self.ρ * mf.body_force(self.sim.msh)
+        residual = (internal_work - ufl.inner(f, v)) * self.dx
+        if self.sim.basal_friction:
+            residual += self.pw * ufl.inner(n, v) * self.sim.marked_ds(2)
+            residual += p.βstar * ufl.inner(self.du / p.dtstar, v) * self.sim.marked_ds(1)
+        else:
+            residual += self.pw * ufl.inner(n, v) * ufl.ds
+        return residual + p.C_inertia * self.ρ * ufl.inner(self.acceleration, v) * self.dx
+
+    def setup_momentum(self):
+        self._setup_history_expressions()
         v = ufl.TestFunction(self.W)
         dw = ufl.TrialFunction(self.W)
 
-        n = ufl.FacetNormal(self.sim.msh)
-        dt = self.sim.params.dtstar
-
-
         # Must be a UFL expression depending on self.du and self.dq.
         σ = self.σ
-        σ0 = es.cauchy_stress(self.ε_e, self.sim.params.ν)
-        g = self.sim.damage.g
 
         s = ufl.dev(σ)
 
@@ -220,40 +230,7 @@ class Tensor(Momentum):
             creep_rate = fluidity * s
 
     
-        self.ρ = self.sim.params.ρistar / self.area_ratio
-        f = self.ρ * mf.body_force(self.sim.msh)
-
-        # ---------------------------------------------------------------
-        # Global mechanical residual
-        # ---------------------------------------------------------------
-        self.F = (
-            ufl.inner(σ, ufl.sym(mf.L(v)))
-            - ufl.inner(f, v)
-        ) * self.dx
-
-        if self.sim.basal_friction:
-
-            self.F += (
-                self.pw * ufl.inner(n, v)
-            ) * self.sim.marked_ds(2)
-
-            self.F += (
-                self.sim.params.βstar
-                * ufl.inner(self.du / dt, v)
-            ) * self.sim.marked_ds(1)
-
-        else:
-
-            self.F += (
-                self.pw * ufl.inner(n, v)
-            ) * ufl.ds
-
-        self.F += (
-            self.sim.params.C_inertia
-            * self.ρ
-            * ufl.inner(self.acceleration, v)
-            * self.dx
-        )
+        self.F = self._momentum_residual(ufl.inner(σ, ufl.sym(mf.L(v))), v)
 
         # ---------------------------------------------------------------
         # Local constitutive residual: three equations per quadrature point
@@ -620,7 +597,13 @@ class Tensor(Momentum):
         self.fluidity_prev_it.x.scatter_forward()
 
 
-    def timestep(self,move_mesh=True):
+    def _update_cell_areas(self):
+        area_vec = fem.assemble_vector(self.cell_area_form)
+        area_vec.scatter_forward()
+        self.area = area_vec.array.copy()
+        self.area_ratio.x.array[:] = self.area / self.area_0
+
+    def timestep(self, move_mesh=True, *, mesh_origin=None):
 
         self.ε_e_updated.interpolate(self._elastic_strain_expr)
 
@@ -630,6 +613,8 @@ class Tensor(Momentum):
         du.x.scatter_forward()
 
         if move_mesh:
+            if mesh_origin is not None:
+                self.sim.msh.geometry.x[:] = mesh_origin
             self.sim.msh.geometry.x[:,:self.sim.msh.geometry.dim] += self.sim.params.ucstar_float*du.x.array.reshape((-1, self.sim.msh.geometry.dim))
 
         self.ε_e_prev_time.x.array[:] = self.ε_e_updated.x.array[:]
@@ -644,11 +629,7 @@ class Tensor(Momentum):
             self.w.x.array / dtstar
         )
 
-        area_vec = fem.assemble_vector(self.cell_area_form)
-        area_vec.scatter_forward()
-
-        self.area = area_vec.array.copy()
-        self.area_ratio.x.array[:] = self.area / self.area_0
+        self._update_cell_areas()
         for function in (
             self.w,
             self.w_prev_it,

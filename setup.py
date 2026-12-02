@@ -1,9 +1,18 @@
-from setuptools import setup, find_packages
+import os
+
+from setuptools import Extension, setup
 
 setup(
     name="kraken",
     version="0.1.0",
-    packages=find_packages(),
+    ext_modules=[
+        Extension(
+            "kraken.momentum._multirate_material",
+            ["kraken/momentum/_multirate_material.c"],
+            libraries=["m"] if os.name == "posix" else [],
+            optional=True,
+        ),
+    ],
     install_requires=[
         'numpy',
         'mpi4py',

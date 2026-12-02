@@ -5,4 +5,5 @@ __pycache__/
 /output*/
 *.out
 *.err
-
+/kraken/momentum/_multirate_material*.so
+/kraken/momentum/_multirate_material*.pyd

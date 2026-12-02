@@ -12,6 +12,7 @@ class Simulation:
     def __init__(self, msh):
         self.msh = msh
         self.params = parameters.Params(self.msh)
+        self._multirate = None
         self.order = 2
         self.quad_degree = max(4, 2 * self.order)
         self.quad_scheme =  "default"
@@ -58,6 +59,8 @@ class Simulation:
         '''Setup the simulation with the given momentum and damage solvers, and boundary condition functions.'''
 
 
+        self._multirate = None
+        self._restart_state = None
         self.bc_funcs = bc_funcs
         self.damage = DamageSolver(self)
         self.momentum = MomentumSolver(self)
@@ -108,11 +111,44 @@ class Simulation:
         self.damage.interpolate_from_parent(parent)
 
 
+    def enable_multirate(self, *, fine_dtstar=2., max_dtstar=512., startup_dtstar=.01,
+                         damage_limit=.03, strain_limit=.05, geometry_limit=.01,
+                         macro_sweeps=8):
+        """Start adaptive stepping from the currently accepted shelf state.
+
+        Call after setup and initialisation. After loading a checkpoint pass
+        startup_dtstar=None to rebuild the two-step history with a fine step.
+        Step sizes are in units of tau. Limits apply to nodal damage change,
+        relative elastic-strain curvature and mesh curvature in units of ell.
+        """
+        from .multirate import MultirateStepper
+        self._multirate = MultirateStepper(
+            self, fine_dtstar, max_dtstar, startup_dtstar, damage_limit,
+            strain_limit, geometry_limit, macro_sweeps,
+        )
+
+    def advance_multirate(self, remaining=np.inf):
+        """Solve and commit one physical step, capped by remaining time in units of tau.
+
+        Returns dtstar, flag, sweeps and attempts as attributes of the result.
+        Flag 4 is a converged fine step with the bottom-damage criterion met.
+        """
+        if self._multirate is None:
+            raise RuntimeError("Call enable_multirate() on the initialised or restored simulation")
+        return self._multirate.step(remaining)
+
     def timestep(self):
-        '''Perform a timestep of the simulation.'''
+        """Commit a manually solved step and discard any adaptive history."""
+        self._multirate = None
+        self._commit_timestep()
+
+    def _commit_timestep(self, *, mesh_origin=None):
         if self.damage_on:
             self.damage.timestep()
-        self.momentum.timestep()
+        if mesh_origin is None:
+            self.momentum.timestep()
+        else:
+            self.momentum.timestep(mesh_origin=mesh_origin)
       
 
     def revert(self):
@@ -134,11 +170,12 @@ class Simulation:
         self.damage.write_checkpoint(filename, t)
 
     def read_checkpoint(self, filename, t=0):
+        self._multirate = None
         self.momentum.read_checkpoint(filename, t)
         self.damage.read_checkpoint(filename, t)
 
         
-    def fixed_point(self, save=False, stop_bottom=False):
+    def fixed_point(self, save=False, stop_bottom=False, *, implicit_creep=False):
             '''Logic for performing fixed point iteration between
             the momentum and damage solvers.
             Returns a tuple of (flag, nits) where flag indicates the convergence status and nits is the number of iterations performed.
@@ -172,7 +209,7 @@ class Simulation:
                 ))
                 L2_previous = np.sqrt(self.msh.comm.allreduce(L2_rank, op=MPI.SUM))
 
-            self.momentum.creep_newton_weight.value = 0.0
+            self.momentum.creep_newton_weight.value = float(implicit_creep)
              
             i = 0
             while i < self.max_its:
@@ -344,8 +381,14 @@ class Simulation:
     def restore_restart_state(self):
         """Restore the most recently saved coupled state on every rank.
 
-        Does not change solver mode, advance time, or rebuild the solvers.
+        Re-enable multirate stepping after manually restoring this state.
         """
+        self._restore_restart_state()
+        if self._multirate is not None:
+            self.momentum._update_cell_areas()
+            self._multirate = None
+
+    def _restore_restart_state(self):
         state = getattr(self, "_restart_state", None)
         if state is None:
             raise RuntimeError(
@@ -413,7 +456,7 @@ class Simulation:
                 if retry == max_retries:
                     return -1, -1
 
-                self.restore_restart_state()
+                self._restore_restart_state()
 
                 trial_dt *= trial_step
                 self.params.dt.value = trial_dt

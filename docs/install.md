@@ -14,3 +14,7 @@ Once this conda environment is set up, you can then install this from source:
 ```
 pip install .
 ```
+
+Installing Kraken with a C compiler builds the no-tension material routine used by
+`TensorMultirate`. For development in a local checkout, use
+`python -m pip install -e .` in the same environment that runs the simulation.
