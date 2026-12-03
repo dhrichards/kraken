@@ -31,8 +31,13 @@ and mesh motion. Its return value gives the elapsed time in units of `params.τ_
 Pass the time to your next output as `remaining` to land on that output.
 Flag 4 indicates a converged step that reached Kraken's bottom-damage criterion.
 
-The controller starts at `startup_dtstar=0.01`. During quiet periods it can
-double the step using variable-step BDF2. It rejects a long step if the
+The controller starts at `startup_dtstar=0.01`, then tries `fine_dtstar`.
+After startup, an accepted step that converges in at most `growth_sweeps=2`
+outer momentum–damage sweeps doubles the next trial, up to `max_dtstar`.
+The iteration log starts at zero. Set `growth_sweeps=3` to include solves
+that finish on the line labelled `iteration 2`. A slower accepted step keeps
+its size, or grows by 10% towards `fine_dtstar` when recovering below it.
+Kraken uses variable-step BDF2 above `fine_dtstar`. It rejects a long step if the
 coupled iteration fails or the mesh inverts. It also limits the
 maximum nodal damage increment (`damage_limit=0.03`), the relative
 elastic-strain change from linear extrapolation (`strain_limit=0.05`), and

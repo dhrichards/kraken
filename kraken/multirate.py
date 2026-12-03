@@ -46,7 +46,7 @@ class MultirateStepper:
     """Time controller owned by a Simulation. Keep one previous accepted material state."""
 
     def __init__(self, sim, fine, maximum, startup, damage_limit, strain_limit, geometry_limit,
-                 macro_sweeps):
+                 macro_sweeps, *, growth_sweeps=2):
         if not isinstance(getattr(sim, "momentum", None), TensorMultirate) or not isinstance(
                 sim.damage, AT1Bounded):
             raise TypeError("Set up TensorMultirate and higherorder.AT1Bounded first")
@@ -58,11 +58,15 @@ class MultirateStepper:
             raise ValueError("Invalid multirate step size, tolerance or sweep limit")
         if startup is not None and not (np.isfinite(startup) and 0. < startup <= fine):
             raise ValueError("startup_dtstar must be positive and at most fine_dtstar, or None")
+        if (isinstance(growth_sweeps, bool) or not isinstance(growth_sweeps, (int, np.integer))
+                or growth_sweeps < 1):
+            raise ValueError("growth_sweeps must be a positive integer")
         self.sim = sim
         self.comm = sim.msh.comm
         self.fine, self.maximum, self.startup = fine, maximum, startup
         self.damage_limit, self.strain_limit = damage_limit, strain_limit
         self.geometry_limit, self.macro_sweeps = geometry_limit, macro_sweeps
+        self.growth_sweeps = growth_sweeps
         self.next_step = self.last_step = fine
         self.previous = None
 
@@ -216,17 +220,20 @@ class MultirateStepper:
                     self.next_step = max(self.fine, h / 2.)
                     continue
                 flag = 1
-                self.next_step = min(self.maximum, 2. * h)
             else:
                 target = h if self.startup is None else min(self.startup, remaining)
                 h, flag, sweeps = self._fine(target)
+
+            below_fine = h < self.fine * (1. - 1.e-10)
+            if self.startup is not None and below_fine:
                 self.next_step = self.fine
-                if self.startup is None and h < self.fine * (1. - 1.e-10):
-                    self.next_step = min(self.fine, 1.1 * h)
-                elif sweeps <= 5 and h >= self.fine * (1. - 1.e-10):
-                    if self._damage_change(start) < .35 * self.damage_limit:
-                        self.next_step = min(self.maximum, 2. * self.fine)
-                self.startup = None
+            elif sweeps <= self.growth_sweeps:
+                self.next_step = min(self.maximum, 2. * h)
+            elif below_fine:
+                self.next_step = min(self.fine, 1.1 * h)
+            else:
+                self.next_step = h
+            self.startup = None
             self.previous, self.last_step = start, h
             sim.params.dt.value = h * sim.params.τ_float
             return MultirateStep(h, flag, sweeps, attempts)
