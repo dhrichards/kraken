@@ -217,9 +217,20 @@ class Simulation:
             i = 0
             while i < self.max_its:
                 
-                self.momentum.solve()
-                if self.damage_on:
-                    self.damage.solve()
+                stage = "momentum"
+                try:
+                    self.momentum.solve()
+                    if self.damage_on:
+                        stage = "damage"
+                        self.damage.solve()
+                except (RuntimeError, PETSc.Error) as exc:
+                    if self._multirate is None:
+                        raise
+                    # petsc4py chains the Python residual callback error to the PETSc error.
+                    detail = exc
+                    while isinstance(detail, PETSc.Error) and detail.__cause__ is not None:
+                        detail = detail.__cause__
+                    raise RuntimeError(f"{stage} solve failed at outer iteration {i}: {detail}") from exc
 
 
                 if save:
@@ -468,7 +479,7 @@ class Simulation:
                 self.momentum.setup_solver()
 
                 PETSc.Sys.Print(
-                    f"Retry {retry + 1}: dt={trial_dt:.6g} s"
+                    f"Retry {retry + 1}: dt={trial_dt:.6g} s (dtstar={trial_dt / self.params.τ_float:g})"
                 )
         
 

@@ -44,6 +44,13 @@ If a trial fails or reaches the bottom-damage criterion, Kraken restores the
 last accepted state and halves the trial step down to `fine_dtstar`. The
 ordinary coupled solver handles any further cuts and can report flag 4.
 
+Rank zero prints the trial method and `dtstar` before its outer iterations.
+Each rejected BDF2 trial reports the cause and the smaller step to be tried.
+Solver exceptions identify the failed solver and its zero-based outer iteration.
+The accepted-step line reports elapsed `dtstar`, flag, outer iteration count,
+controller attempts and the next proposal. The ordinary solver prints its own
+retries within a fine attempt.
+
 On restart, restore the checkpoint mesh and fields first, then call
 `sim.enable_multirate(startup_dtstar=None, ...)` with your chosen step sizes.
 The next fine step rebuilds the two-step history. The same call starts a new

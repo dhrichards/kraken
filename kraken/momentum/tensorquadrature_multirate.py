@@ -25,7 +25,7 @@ class TensorMultirate(Tensor):
             raise ValueError("TensorMultirate requires 0 < nu < 0.5")
         # Other momentum solvers can be used directly from a pure-Python checkout.
         try:
-            from ._multirate_material import update
+            from ._multirate_material import update_checked
         except ImportError as exc:
             raise ImportError(
                 "Build TensorMultirate with a C compiler by running "
@@ -34,7 +34,7 @@ class TensorMultirate(Tensor):
         super().__init__(sim)
         if self.w.x.array.dtype != np.float64:
             raise ValueError("TensorMultirate requires a real double-precision PETSc build")
-        self._material_update = update
+        self._material_update = update_checked
         self.geometry_offset = fem.Function(self.V)
         self.rotation_offset = fem.Function(self.E)
         spin = p.ucstar * ufl.skew(mf.L(self.du))
@@ -79,10 +79,18 @@ class TensorMultirate(Tensor):
         inputs = self._material_input.eval(mesh, self._local_cells).reshape(-1, 7)
         theta = 0. if float(p.n.value) == 1. else float(self.creep_newton_weight.value)
         out = self._material_output
-        converged = self._material_update(inputs, out, float(p.dt.value) / p.τ_float,
-                                          float(p.ν.value), theta)
-        if not mesh.comm.allreduce(converged, op=MPI.LAND):
-            raise RuntimeError("Local no-tension material update failed")
+        comm = mesh.comm
+        failure = None
+        try:
+            if not self._material_update(inputs, out, float(p.dt.value) / p.τ_float,
+                                         float(p.ν.value), theta):
+                failure = "material routine returned False"
+        except RuntimeError as exc:
+            failure = str(exc)
+        failed_rank = comm.allreduce(comm.size if failure is None else comm.rank, op=MPI.MIN)
+        if failed_rank < comm.size:
+            detail = comm.bcast(failure, root=failed_rank)
+            raise RuntimeError(f"Local no-tension material update failed on rank {failed_rank}: {detail}")
         self.dq.x.array.reshape(-1, 3)[self._q_blocks] = out[:, :3]
         self._stress.x.array.reshape(-1, 3)[self._q_blocks] = out[:, 3:6]
         self._tangent.x.array.reshape(-1, 9)[self._tangent_blocks] = out[:, 6:15]

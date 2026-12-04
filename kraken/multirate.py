@@ -86,6 +86,10 @@ class MultirateStepper:
         ratio = self._det(x) / self.initial_det
         return self.comm.allreduce(bool(np.all(np.isfinite(ratio) & (ratio > 0.))), op=MPI.LAND)
 
+    def _log(self, message):
+        if self.comm.rank == 0:
+            print(f"multirate {message}", flush=True)
+
     def _macro(self, start, h):
         sim, old = self.sim, self.previous
         m, d = sim.momentum, sim.damage
@@ -100,7 +104,7 @@ class MultirateStepper:
         offset = extrap * mesh_change
         trial_mesh = origin + offset
         if not self._valid_mesh(trial_mesh):
-            return None
+            return None, "predicted mesh has an inverted, degenerate or non-finite cell"
 
         sim.save_restart_state()
         original_max_its = sim.max_its
@@ -132,18 +136,26 @@ class MultirateStepper:
             sim.params.dt.value = dt * sim.params.τ_float
             sim.max_its = self.macro_sweeps
             flag, sweeps = sim.fixed_point(stop_bottom=False, implicit_creep=True)
+            if flag == 2:
+                return None, (f"outer iteration limit reached ({sweeps}), "
+                              f"last momentum SNES reason={m.solver.getConvergedReason()}")
+            if flag in (3, 4):
+                return None, f"bottom-damage criterion reached (flag={flag})"
             if flag != 1:
-                return None
+                return None, f"coupled solve returned flag={flag} after {sweeps} outer iterations"
             sim._commit_timestep(mesh_origin=origin)
+            if not self._valid_mesh(sim.msh.geometry.x):
+                return None, "updated mesh has an inverted, degenerate or non-finite cell"
             finite = (np.isfinite(d.w.x.array).all()
                       and np.isfinite(m.ε_e_prev_time.x.array).all()
                       and np.isfinite(sim.msh.geometry.x).all())
-            accepted = self._valid_mesh(sim.msh.geometry.x) and self.comm.allreduce(
-                bool(finite), op=MPI.LAND)
-            return sweeps if accepted else None
-        except (RuntimeError, PETSc.Error):
+            if not self.comm.allreduce(bool(finite), op=MPI.LAND):
+                return None, "non-finite damage, elastic strain or mesh coordinates"
+            accepted = True
+            return sweeps, None
+        except (RuntimeError, PETSc.Error) as exc:
             reset_solver = True
-            return None
+            return None, str(exc)
         finally:
             sim.max_its = original_max_its
             if accepted:
@@ -192,13 +204,16 @@ class MultirateStepper:
             h = min(self.next_step, remaining)
             attempts += 1
             if self.previous is not None and h > self.fine * (1. + 1.e-10):
-                sweeps = self._macro(start, h)
-                if sweeps is None:
+                self._log(f"attempt {attempts}, BDF2 dtstar={h:g}")
+                sweeps, rejection = self._macro(start, h)
+                if rejection is not None:
                     self.next_step = max(self.fine, h / 2.)
+                    self._log(f"rejected dtstar={h:g} ({rejection}), retry dtstar={self.next_step:g}")
                     continue
                 flag = 1
             else:
                 target = h if self.startup is None else min(self.startup, remaining)
+                self._log(f"attempt {attempts}, fine dtstar={target:g}")
                 h, flag, sweeps = self._fine(target)
 
             below_fine = h < self.fine * (1. - 1.e-10)
@@ -213,4 +228,6 @@ class MultirateStepper:
             self.startup = None
             self.previous, self.last_step = start, h
             sim.params.dt.value = h * sim.params.τ_float
+            self._log(f"accepted dtstar={h:g}, flag={flag}, outer iterations={sweeps}, "
+                      f"controller attempts={attempts}, next proposed dtstar={self.next_step:g}")
             return MultirateStep(h, flag, sweeps, attempts)

@@ -1,6 +1,7 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -92,7 +93,8 @@ static void map_tensor(const double stress[3], int low_index, int high_index, do
 }
 /* Return stress and the consistent in-plane tangent for strains (xx,zz,2*xz).
    A scalar solve also covers fully implicit cubic Glen creep. */
-static int material(const double *in, double *out, double dt, double nu, double theta) {
+static int material(const double *in, double *out, double dt, double nu, double theta,
+                    char *failure, size_t failure_size) {
     double xx = in[0], yy = in[1], zz = in[2], shear = in[3], degradation = in[4],
            shift = in[5], frozen_time = dt * (1. - theta) * in[6];
     double mean = .5 * (xx + zz), diff = .5 * (xx - zz), radius = hypot(diff, shear);
@@ -119,12 +121,16 @@ static int material(const double *in, double *out, double dt, double nu, double 
         high_index = 2;
     }
     double creep_time = frozen_time, tangent_invariant = 0., stress_invariant = 0.;
-    int branch_index = 0;
+    int branch_index = 0, final_evaluation = 0;
+    const int max_iterations = 80;
+    const double creep_tolerance = 1.e-7;
     /* In implicit cubic creep, solve for a = dt*[ (1-theta)*f0 + theta*|S|^2/2 ].
        Differentiating this scalar root supplies the rank-one tangent correction. */
-    for (int iteration = 0; iteration < 80; iteration++) {
-        if (response(trial, creep_time, degradation, nu, &branch_index, elastic, stress))
+    for (int iteration = 0; ; iteration++) {
+        if (response(trial, creep_time, degradation, nu, &branch_index, elastic, stress)) {
+            snprintf(failure, failure_size, "no consistent no-tension branch");
             return 1;
+        }
         double sm = (stress[0] + stress[1] + stress[2]) / 3.;
         stress_invariant = 0.;
         for (int j = 0; j < 3; j++) {
@@ -139,13 +145,27 @@ static int material(const double *in, double *out, double dt, double nu, double 
         tangent_invariant = 0.;
         for (int j = 0; j < 3; j++)
             tangent_invariant += deviator[j] * tangent_deviator[j];
+        /* Use the corrected creep time for both the stress and its tangent. */
+        if (final_evaluation)
+            break;
         double delta = (frozen_time + dt * theta * stress_invariant - creep_time) /
                        (1. + dt * theta * tangent_invariant);
-        if (fabs(delta) < 1.e-12 * (1. + creep_time))
-            break;
-        creep_time = fmax(frozen_time, creep_time + delta);
-        if (iteration == 79 || !isfinite(creep_time))
+        double tolerance = creep_tolerance * (1. + creep_time);
+        if (!isfinite(delta) || !isfinite(creep_time + delta)) {
+            snprintf(failure, failure_size, "non-finite implicit Glen creep update at iteration %d",
+                     iteration + 1);
             return 1;
+        }
+        if (delta == 0.)
+            break;
+        final_evaluation = fabs(delta) < tolerance;
+        if (!final_evaluation && iteration + 1 == max_iterations) {
+            snprintf(failure, failure_size,
+                     "implicit Glen creep reached %d iterations (|correction|=%.6e, tolerance=%.6e)",
+                     max_iterations, fabs(delta), tolerance);
+            return 1;
+        }
+        creep_time = fmax(frozen_time, creep_time + delta);
     }
     double axis_diff = radius > 1.e-14 ? diff / radius : 1.,
            axis_shear = radius > 1.e-14 ? shear / radius : 0.;
@@ -194,9 +214,13 @@ static int material(const double *in, double *out, double dt, double nu, double 
         for (int j = 0; j < 3; j++)
             out[6 + 3 * j + column] = value[j];
     }
-    for (int j = 0; j < 15; j++)
-        if (!isfinite(out[j]))
+    for (int j = 0; j < 15; j++) {
+        if (!isfinite(out[j])) {
+            snprintf(failure, failure_size, "non-finite %s",
+                     j < 3 ? "viscous strain increment" : (j < 6 ? "stress" : "tangent"));
             return 1;
+        }
+    }
     return 0;
 }
 
@@ -209,7 +233,7 @@ static int is_double_matrix(const Py_buffer *v, Py_ssize_t columns) {
            && strcmp(v->format, "d") == 0 && (uintptr_t)v->buf % sizeof(double) == 0;
 }
 
-static PyObject *update(PyObject *module, PyObject *args) {
+static PyObject *run_update(PyObject *args, int report_failure) {
     Py_buffer trial, result;
     double dt, nu, theta;
     PyObject *input, *output;
@@ -231,24 +255,37 @@ static PyObject *update(PyObject *module, PyObject *args) {
     } else {
         const double *src = trial.buf;
         double *dst = result.buf;
-        int ok = 1;
+        Py_ssize_t failed_row = -1;
+        char failure[192];
         Py_BEGIN_ALLOW_THREADS
         for (Py_ssize_t i = 0; i < trial.shape[0]; ++i) {
-            if (material(src + 7*i, dst + 15*i, dt, nu, theta)) {
-                ok = 0;
+            if (material(src + 7*i, dst + 15*i, dt, nu, theta, failure, sizeof(failure))) {
+                failed_row = i;
                 break;
             }
         }
         Py_END_ALLOW_THREADS
-        status = PyBool_FromLong(ok);
+        if (failed_row >= 0 && report_failure)
+            PyErr_Format(PyExc_RuntimeError, "local quadrature point %zd: %s", failed_row, failure);
+        else
+            status = PyBool_FromLong(failed_row < 0);
     }
     PyBuffer_Release(&result);
     PyBuffer_Release(&trial);
     return status;
 }
 
+static PyObject *update(PyObject *module, PyObject *args) {
+    return run_update(args, 0);
+}
+
+static PyObject *update_checked(PyObject *module, PyObject *args) {
+    return run_update(args, 1);
+}
+
 static PyMethodDef methods[] = {
     {"update", update, METH_VARARGS, "Fill no-tension material increments, stresses and tangents."},
+    {"update_checked", update_checked, METH_VARARGS, "As update, raising with the failing quadrature point and reason."},
     {NULL, NULL, 0, NULL}
 };
 
