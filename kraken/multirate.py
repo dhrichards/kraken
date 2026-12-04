@@ -45,17 +45,16 @@ class _State:
 class MultirateStepper:
     """Time controller owned by a Simulation. Keep one previous accepted material state."""
 
-    def __init__(self, sim, fine, maximum, startup, damage_limit, strain_limit, geometry_limit,
-                 macro_sweeps, *, growth_sweeps=2):
+    def __init__(self, sim, fine, maximum, startup, macro_sweeps, *, growth_sweeps=2):
         if not isinstance(getattr(sim, "momentum", None), TensorMultirate) or not isinstance(
                 sim.damage, AT1Bounded):
             raise TypeError("Set up TensorMultirate and higherorder.AT1Bounded first")
         if not sim.damage_on or sim.basal_friction:
             raise ValueError("Multirate stepping requires a floating shelf with active damage")
-        values = (fine, maximum, damage_limit, strain_limit, geometry_limit)
+        values = (fine, maximum)
         if (not all(np.isfinite(v) and v > 0. for v in values) or fine > maximum
                 or not isinstance(macro_sweeps, (int, np.integer)) or macro_sweeps < 2):
-            raise ValueError("Invalid multirate step size, tolerance or sweep limit")
+            raise ValueError("Invalid multirate step size or sweep limit")
         if startup is not None and not (np.isfinite(startup) and 0. < startup <= fine):
             raise ValueError("startup_dtstar must be positive and at most fine_dtstar, or None")
         if (isinstance(growth_sweeps, bool) or not isinstance(growth_sweeps, (int, np.integer))
@@ -64,8 +63,7 @@ class MultirateStepper:
         self.sim = sim
         self.comm = sim.msh.comm
         self.fine, self.maximum, self.startup = fine, maximum, startup
-        self.damage_limit, self.strain_limit = damage_limit, strain_limit
-        self.geometry_limit, self.macro_sweeps = geometry_limit, macro_sweeps
+        self.macro_sweeps = macro_sweeps
         self.growth_sweeps = growth_sweeps
         self.next_step = self.last_step = fine
         self.previous = None
@@ -78,8 +76,6 @@ class MultirateStepper:
         if not self.comm.allreduce(bool(np.all(np.isfinite(self.initial_det)
                                                & (self.initial_det != 0.))), op=MPI.LAND):
             raise ValueError("Degenerate initial mesh")
-        dm = sim.momentum.E.dofmap
-        self.owned_strain = dm.index_map.size_local * dm.index_map_bs
 
     def _det(self, x):
         vertices = x[self.cells, :2]
@@ -89,29 +85,6 @@ class MultirateStepper:
     def _valid_mesh(self, x):
         ratio = self._det(x) / self.initial_det
         return self.comm.allreduce(bool(np.all(np.isfinite(ratio) & (ratio > 0.))), op=MPI.LAND)
-
-    def _max(self, values):
-        local = float(np.max(values, initial=0.))
-        return self.comm.allreduce(local if np.isfinite(local) else np.inf, op=MPI.MAX)
-
-    def _damage_change(self, start):
-        d = self.sim.damage
-        return self._max(abs(d.w.x.array[d.d_to_W] - start.damage[d.d_to_W]))
-
-    def _accept(self, start, ratio):
-        sim, old = self.sim, self.previous
-        error = (sim.msh.geometry.x - start.mesh) - ratio * (start.mesh - old.mesh)
-        mesh_error = self._max(np.linalg.norm(error, axis=1))
-        length_scale = float(sim.params.l.value) / float(sim.params.H.value)
-        n = self.owned_strain
-        strain = sim.momentum.ε_e_prev_time.x.array[:n]
-        bend = (strain - start.strain[:n]) - ratio * (start.strain[:n] - old.strain[:n])
-        norms = np.array([bend @ bend, strain @ strain])
-        self.comm.Allreduce(MPI.IN_PLACE, norms, op=MPI.SUM)
-        strain_error = np.sqrt(norms[0] / max(norms[1], 1.e-24))
-        return (self._damage_change(start) < self.damage_limit
-                and mesh_error < self.geometry_limit * length_scale
-                and strain_error < self.strain_limit)
 
     def _macro(self, start, h):
         sim, old = self.sim, self.previous
@@ -162,7 +135,11 @@ class MultirateStepper:
             if flag != 1:
                 return None
             sim._commit_timestep(mesh_origin=origin)
-            accepted = self._valid_mesh(sim.msh.geometry.x) and self._accept(start, r)
+            finite = (np.isfinite(d.w.x.array).all()
+                      and np.isfinite(m.ε_e_prev_time.x.array).all()
+                      and np.isfinite(sim.msh.geometry.x).all())
+            accepted = self._valid_mesh(sim.msh.geometry.x) and self.comm.allreduce(
+                bool(finite), op=MPI.LAND)
             return sweeps if accepted else None
         except (RuntimeError, PETSc.Error):
             reset_solver = True

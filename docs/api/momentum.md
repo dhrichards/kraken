@@ -37,14 +37,12 @@ outer momentum–damage sweeps doubles the next trial, up to `max_dtstar`.
 The iteration log starts at zero. Set `growth_sweeps=3` to include solves
 that finish on the line labelled `iteration 2`. A slower accepted step keeps
 its size, or grows by 10% towards `fine_dtstar` when recovering below it.
-Kraken uses variable-step BDF2 above `fine_dtstar`. It rejects a long step if the
-coupled iteration fails or the mesh inverts. It also limits the
-maximum nodal damage increment (`damage_limit=0.03`), the relative
-elastic-strain change from linear extrapolation (`strain_limit=0.05`), and
-the mesh-position change from linear extrapolation in units of the
-regularisation length (`geometry_limit=0.01`). Rejected steps are retried
-from the last accepted state. At `fine_dtstar` the ordinary coupled solver
-handles any further timestep cuts.
+Kraken uses variable-step BDF2 above `fine_dtstar`. It accepts a long step
+when the coupled solve converges normally, the damage, elastic strain and
+mesh coordinates are finite, and the cells retain their orientation.
+If a trial fails or reaches the bottom-damage criterion, Kraken restores the
+last accepted state and halves the trial step down to `fine_dtstar`. The
+ordinary coupled solver handles any further cuts and can report flag 4.
 
 On restart, restore the checkpoint mesh and fields first, then call
 `sim.enable_multirate(startup_dtstar=None, ...)` with your chosen step sizes.

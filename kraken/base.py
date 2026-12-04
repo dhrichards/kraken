@@ -112,21 +112,22 @@ class Simulation:
 
 
     def enable_multirate(self, *, fine_dtstar=2., max_dtstar=512., startup_dtstar=.01,
-                         damage_limit=.03, strain_limit=.05, geometry_limit=.01,
-                         macro_sweeps=8, growth_sweeps=2):
+                         macro_sweeps=8, growth_sweeps=2,
+                         damage_limit=None, strain_limit=None, geometry_limit=None):
         """Start adaptive stepping from the currently accepted shelf state.
 
         Call after setup and initialisation. After loading a checkpoint pass
         startup_dtstar=None to rebuild the two-step history with a fine step.
-        Step sizes are in units of tau. Limits apply to nodal damage change,
-        relative elastic-strain curvature and mesh curvature in units of ell.
-        After startup, an accepted step taking at most growth_sweeps outer
-        momentum–damage sweeps proposes double its elapsed step size.
+        Step sizes are in units of tau. After startup, an accepted step taking
+        at most growth_sweeps outer momentum–damage iterations doubles the
+        next trial step, up to max_dtstar.
+        Older drivers may still pass damage_limit, strain_limit and geometry_limit.
+        These keywords are ignored.
         """
         from .multirate import MultirateStepper
         self._multirate = MultirateStepper(
-            self, fine_dtstar, max_dtstar, startup_dtstar, damage_limit,
-            strain_limit, geometry_limit, macro_sweeps, growth_sweeps=growth_sweeps,
+            self, fine_dtstar, max_dtstar, startup_dtstar, macro_sweeps,
+            growth_sweeps=growth_sweeps,
         )
 
     def advance_multirate(self, remaining=np.inf):
