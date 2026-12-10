@@ -1,6 +1,7 @@
 """Adaptive BDF2 stepping for a floating shelf with bounded fourth-order AT1 damage."""
 
 from dataclasses import dataclass
+from warnings import warn
 
 import numpy as np
 from mpi4py import MPI
@@ -12,12 +13,17 @@ from .momentum.tensorquadrature_multirate import TensorMultirate
 
 @dataclass(frozen=True)
 class MultirateStep:
-    """Elapsed time in units of tau, Kraken flag, accepted sweeps and controller attempts."""
+    """Elapsed time in units of tau, solve flag, accepted outer iterations and total trials."""
 
     dtstar: float
     flag: int
-    sweeps: int
+    iterations: int
     attempts: int
+
+    @property
+    def sweeps(self):
+        warn("step.sweeps is deprecated. Use step.iterations.", DeprecationWarning, stacklevel=2)
+        return self.iterations
 
 
 @dataclass
@@ -42,31 +48,34 @@ class _State:
         )
 
 
+class _RetryStep(Exception):
+    """Repeat a trial after rollback with the existing nonlinear solvers."""
+
+
 class MultirateStepper:
     """Time controller owned by a Simulation. Keep one previous accepted material state."""
 
-    def __init__(self, sim, fine, maximum, startup, macro_sweeps, *, growth_sweeps=2):
+    def __init__(self, sim, maximum, *, growth_iterations, max_retries):
         if not isinstance(getattr(sim, "momentum", None), TensorMultirate) or not isinstance(
                 sim.damage, AT1Bounded):
             raise TypeError("Set up TensorMultirate and higherorder.AT1Bounded first")
-        if not sim.damage_on or sim.basal_friction:
-            raise ValueError("Multirate stepping requires a floating shelf with active damage")
-        values = (fine, maximum)
-        if (not all(np.isfinite(v) and v > 0. for v in values) or fine > maximum
-                or not isinstance(macro_sweeps, (int, np.integer)) or macro_sweeps < 2):
-            raise ValueError("Invalid multirate step size or sweep limit")
-        if startup is not None and not (np.isfinite(startup) and 0. < startup <= fine):
-            raise ValueError("startup_dtstar must be positive and at most fine_dtstar, or None")
-        if (isinstance(growth_sweeps, bool) or not isinstance(growth_sweeps, (int, np.integer))
-                or growth_sweeps < 1):
-            raise ValueError("growth_sweeps must be a positive integer")
         self.sim = sim
+        self._check_shelf()
+        if not (np.isfinite(maximum) and maximum > 0.):
+            raise ValueError("max_dtstar must be finite and positive")
+        initial_dtstar = float(sim.params.dt.value / sim.params.τ_float)
+        if not (np.isfinite(initial_dtstar) and initial_dtstar > 0.):
+            raise ValueError("Set a finite positive params.dt before enabling adaptive stepping")
+        for name, value, minimum in (("growth_iterations", growth_iterations, 1),
+                                     ("max_retries", max_retries, 0)):
+            if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < minimum:
+                raise ValueError(f"{name} must be an integer >= {minimum}")
         self.comm = sim.msh.comm
-        self.fine, self.maximum, self.startup = fine, maximum, startup
-        self.macro_sweeps = macro_sweeps
-        self.growth_sweeps = growth_sweeps
-        self.next_step = self.last_step = fine
-        self.previous = None
+        self.maximum = maximum
+        self.growth_iterations = growth_iterations
+        self.max_retries = int(max_retries)
+        self.next_step = min(initial_dtstar, maximum)
+        self.previous = self.last_step = None
 
         ncells = sim.msh.topology.index_map(2).size_local
         self.cells = sim.msh.geometry.dofmap[:ncells]
@@ -77,6 +86,10 @@ class MultirateStepper:
                                                & (self.initial_det != 0.))), op=MPI.LAND):
             raise ValueError("Degenerate initial mesh")
 
+    def _check_shelf(self):
+        if not self.sim.damage_on or self.sim.basal_friction:
+            raise ValueError("Multirate stepping requires a floating shelf with active damage")
+
     def _det(self, x):
         vertices = x[self.cells, :2]
         a, b = vertices[:, 1] - vertices[:, 0], vertices[:, 2] - vertices[:, 0]
@@ -84,150 +97,111 @@ class MultirateStepper:
 
     def _valid_mesh(self, x):
         ratio = self._det(x) / self.initial_det
-        return self.comm.allreduce(bool(np.all(np.isfinite(ratio) & (ratio > 0.))), op=MPI.LAND)
+        valid = np.isfinite(x).all() and np.all(np.isfinite(ratio) & (ratio > 0.))
+        return self.comm.allreduce(bool(valid), op=MPI.LAND)
 
     def _log(self, message):
         if self.comm.rank == 0:
             print(f"multirate {message}", flush=True)
 
-    def _macro(self, start, h):
+    def _prepare_bdf2(self, start, h):
+        """Set the BDF history and return the mesh origin and effective solve timestep."""
         sim, old = self.sim, self.previous
         m, d = sim.momentum, sim.damage
         r = h / self.last_step
         beta = r * r / (1. + 2. * r)
         dt = h - beta * self.last_step
-        # BDF departure for displacement and strain. Evaluate area, traction,
-        # pressure and spin on a prediction of the last fine-step geometry.
+        # Extrapolate mesh position and strain to the trial endpoint for loads
+        # and spin. The BDF history already accounts for beta times the increment.
         mesh_change = start.mesh - old.mesh
         origin = start.mesh + beta * mesh_change
-        extrap = max(0., dt - self.fine) / self.last_step
+        extrap = dt / self.last_step
         offset = extrap * mesh_change
         trial_mesh = origin + offset
         if not self._valid_mesh(trial_mesh):
-            return None, "predicted mesh has an inverted, degenerate or non-finite cell"
+            raise _RetryStep("predicted mesh has an inverted, degenerate or non-finite cell")
 
+        sim.msh.geometry.x[:] = trial_mesh
+        m._update_cell_areas()
+        m.geometry_offset.x.array[:] = offset[:, :2].ravel()
+        strain_change = start.strain - old.strain
+        m.rotation_offset.x.array[:] = extrap * strain_change
+        m.ε_e_prev_time.x.array[:] = start.strain + beta * strain_change
+        m.w_prev_time.x.array[:] = start.displacement + beta * (
+            start.displacement - old.displacement)
+        velocity_change = start.velocity - old.velocity
+        # The acceleration uses the BDF history. The Newton initial guess
+        # uses the velocity extrapolated all the way to the new time.
+        m.velocity_prev_time.x.array[:] = start.velocity + beta * velocity_change
+        m.fluidity_prev_it.x.array[:] = np.maximum(
+            0., start.fluidity + r * (start.fluidity - old.fluidity))
+        m.w.x.array[:] = dt * (start.velocity + r * velocity_change)
+        d.w.x.array[:] = start.damage + r * (start.damage - old.damage)
+        idx = d.d_to_W
+        d.w.x.array[idx] = np.clip(d.w.x.array[idx], start.damage[idx], 1.)
+        for work in (d.w_prev_it, d.w_prev_it2, d.w_prev_it3):
+            work.x.array[:] = d.w.x.array
+        # d.w_prev_time is the irreversibility floor at the accepted start.
+        return origin, dt
+
+    def _attempt(self, start, h):
+        sim, m = self.sim, self.sim.momentum
+        origin, dt = self._prepare_bdf2(start, h) if self.previous is not None else (None, h)
+        sim.params.dt.value = dt * sim.params.τ_float
+        flag, iterations = sim.fixed_point(implicit_creep=True)
+        if flag == 2:
+            raise _RetryStep(f"outer iteration limit reached ({iterations}), "
+                             f"last momentum SNES reason={m.solver.getConvergedReason()}")
+        if flag not in (1, 4):
+            raise _RetryStep(f"coupled solve returned flag={flag} after {iterations} outer iterations")
+
+        sim._commit_timestep(mesh_origin=origin)
+        if not self._valid_mesh(sim.msh.geometry.x):
+            raise _RetryStep("updated mesh has an inverted, degenerate or non-finite cell")
+        fields = (sim.damage.w, m.ε_e_prev_time, m.w_prev_time,
+                  m.velocity_prev_time, m.fluidity_prev_it)
+        if not self.comm.allreduce(all(np.isfinite(f.x.array).all() for f in fields), op=MPI.LAND):
+            raise _RetryStep("non-finite damage, elastic strain, displacement, velocity or fluidity")
+        return flag, iterations
+
+    def step(self):
+        self._check_shelf()
+        sim, m = self.sim, self.sim.momentum
+        start = _State.read(sim)
         sim.save_restart_state()
-        original_max_its = sim.max_its
-        original_creep = float(m.creep_newton_weight.value)
-        accepted = False
-        reset_solver = False
-        try:
-            sim.msh.geometry.x[:] = trial_mesh
-            m._update_cell_areas()
-            m.geometry_offset.x.array[:] = offset[:, :2].ravel()
-            strain_change = start.strain - old.strain
-            m.rotation_offset.x.array[:] = extrap * strain_change
-            m.ε_e_prev_time.x.array[:] = start.strain + beta * strain_change
-            m.w_prev_time.x.array[:] = start.displacement + beta * (
-                start.displacement - old.displacement)
-            velocity_change = start.velocity - old.velocity
-            # The acceleration uses the BDF history. The Newton initial guess
-            # uses the velocity extrapolated all the way to the new time.
-            m.velocity_prev_time.x.array[:] = start.velocity + beta * velocity_change
-            m.fluidity_prev_it.x.array[:] = np.maximum(
-                0., start.fluidity + r * (start.fluidity - old.fluidity))
-            m.w.x.array[:] = dt * (start.velocity + r * velocity_change)
-            d.w.x.array[:] = start.damage + r * (start.damage - old.damage)
-            idx = d.d_to_W
-            d.w.x.array[idx] = np.clip(d.w.x.array[idx], start.damage[idx], 1.)
-            for work in (d.w_prev_it, d.w_prev_it2, d.w_prev_it3):
-                work.x.array[:] = d.w.x.array
-            # d.w_prev_time is the irreversibility floor at the accepted start.
-            sim.params.dt.value = dt * sim.params.τ_float
-            sim.max_its = self.macro_sweeps
-            flag, sweeps = sim.fixed_point(stop_bottom=False, implicit_creep=True)
-            if flag == 2:
-                return None, (f"outer iteration limit reached ({sweeps}), "
-                              f"last momentum SNES reason={m.solver.getConvergedReason()}")
-            if flag in (3, 4):
-                return None, f"bottom-damage criterion reached (flag={flag})"
-            if flag != 1:
-                return None, f"coupled solve returned flag={flag} after {sweeps} outer iterations"
-            sim._commit_timestep(mesh_origin=origin)
-            if not self._valid_mesh(sim.msh.geometry.x):
-                return None, "updated mesh has an inverted, degenerate or non-finite cell"
-            finite = (np.isfinite(d.w.x.array).all()
-                      and np.isfinite(m.ε_e_prev_time.x.array).all()
-                      and np.isfinite(sim.msh.geometry.x).all())
-            if not self.comm.allreduce(bool(finite), op=MPI.LAND):
-                return None, "non-finite damage, elastic strain or mesh coordinates"
-            accepted = True
-            return sweeps, None
-        except (RuntimeError, PETSc.Error) as exc:
-            reset_solver = True
-            return None, str(exc)
-        finally:
-            sim.max_its = original_max_its
-            if accepted:
-                m.geometry_offset.x.array.fill(0.)
-                m.rotation_offset.x.array.fill(0.)
-                m.creep_newton_weight.value = original_creep
-            else:
+        creep_weight = float(m.creep_newton_weight.value)
+        h = self.next_step
+        method = "BDF2" if self.previous is not None else "backward Euler"
+        for attempts in range(1, self.max_retries + 2):
+            self._log(f"attempt {attempts}, {method} dtstar={h:g}, max outer iterations={sim.max_its}")
+            try:
+                flag, iterations = self._attempt(start, h)
+                break
+            except Exception as exc:
                 sim._restore_restart_state()
                 m._update_cell_areas()
-                if reset_solver:
-                    # A PETSc callback failure can leave its work vectors locked.
-                    m.solver.destroy()
-                    m.setup_solver()
+                if isinstance(exc, (RuntimeError, PETSc.Error)):
+                    # A solver callback error can leave PETSc work vectors locked.
+                    for component in (m, sim.damage):
+                        component.solver.destroy()
+                        component.setup_solver()
+                elif not isinstance(exc, _RetryStep):
+                    raise
+                retry = h / 5.
+                if attempts > self.max_retries or retry == 0.:
+                    raise RuntimeError(f"{method} dtstar={h:g} failed "
+                                       f"(attempts={attempts}): {exc}") from exc
+                self._log(f"retry dtstar={retry:g} after {method} dtstar={h:g}: {exc}")
+                h = retry
 
-    def _fine(self, h):
-        sim = self.sim
-        previous_dt = float(sim.params.dt.value)
-        requested_dt = h * sim.params.τ_float
-        sim.params.dt.value = requested_dt
-        # solve_timestep takes its own restart snapshot and handles fine-step cutbacks.
-        try:
-            flag, sweeps = sim.solve_timestep(stop_bottom=False)
-            if flag not in (1, 4):
-                raise RuntimeError(f"Kraken could not accept the fine step (flag {flag})")
-            accepted_dt = float(sim.params.dt.value)
-            elapsed = h if accepted_dt == requested_dt else accepted_dt / sim.params.τ_float
-            sim._commit_timestep()
-            if not self._valid_mesh(sim.msh.geometry.x):
-                raise RuntimeError("Fine step produced an invalid mesh")
-        except Exception:
-            sim._restore_restart_state()
-            sim.momentum._update_cell_areas()
-            sim.params.dt.value = previous_dt
-            raise
-        return elapsed, flag, sweeps
-
-    def step(self, remaining):
-        if not remaining > 0.:
-            raise ValueError("remaining must be positive")
-        sim = self.sim
-        if not sim.damage_on or sim.basal_friction:
-            raise ValueError("Multirate stepping requires a floating shelf with active damage")
-        start = _State.read(sim)
-        attempts = 0
-        while True:
-            h = min(self.next_step, remaining)
-            attempts += 1
-            if self.previous is not None and h > self.fine * (1. + 1.e-10):
-                self._log(f"attempt {attempts}, BDF2 dtstar={h:g}")
-                sweeps, rejection = self._macro(start, h)
-                if rejection is not None:
-                    self.next_step = max(self.fine, h / 2.)
-                    self._log(f"rejected dtstar={h:g} ({rejection}), retry dtstar={self.next_step:g}")
-                    continue
-                flag = 1
-            else:
-                target = h if self.startup is None else min(self.startup, remaining)
-                self._log(f"attempt {attempts}, fine dtstar={target:g}")
-                h, flag, sweeps = self._fine(target)
-
-            below_fine = h < self.fine * (1. - 1.e-10)
-            if self.startup is not None and below_fine:
-                self.next_step = self.fine
-            elif sweeps <= self.growth_sweeps:
-                self.next_step = min(self.maximum, 2. * h)
-            elif below_fine:
-                self.next_step = min(self.fine, 1.1 * h)
-            else:
-                self.next_step = h
-            self.startup = None
-            self.previous, self.last_step = start, h
-            sim.params.dt.value = h * sim.params.τ_float
-            self._log(f"accepted dtstar={h:g}, flag={flag}, outer iterations={sweeps}, "
-                      f"controller attempts={attempts}, next proposed dtstar={self.next_step:g}")
-            return MultirateStep(h, flag, sweeps, attempts)
+        m.geometry_offset.x.array.fill(0.)
+        m.rotation_offset.x.array.fill(0.)
+        m.creep_newton_weight.value = creep_weight
+        self.previous, self.last_step = start, h
+        sim.params.dt.value = h * sim.params.τ_float
+        self.next_step = h
+        if attempts == 1 and iterations <= self.growth_iterations:
+            self.next_step = min(self.maximum, 2. * h)
+        self._log(f"accepted dtstar={h:g}, flag={flag}, outer iterations={iterations}, "
+                  f"attempts={attempts}, next proposed dtstar={self.next_step:g}")
+        return MultirateStep(h, flag, iterations, attempts)

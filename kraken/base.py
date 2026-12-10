@@ -111,34 +111,47 @@ class Simulation:
         self.damage.interpolate_from_parent(parent)
 
 
-    def enable_multirate(self, *, fine_dtstar=2., max_dtstar=512., startup_dtstar=.01,
-                         macro_sweeps=8, growth_sweeps=2,
-                         damage_limit=None, strain_limit=None, geometry_limit=None):
+    def enable_multirate(self, *, max_dtstar=512., growth_iterations=None, max_retries=30,
+                         **legacy):
         """Start adaptive stepping from the currently accepted shelf state.
 
-        Call after setup and initialisation. After loading a checkpoint pass
-        startup_dtstar=None to rebuild the two-step history with a fine step.
-        Step sizes are in units of tau. After startup, an accepted step taking
-        at most growth_sweeps outer momentum–damage iterations doubles the
-        next trial step, up to max_dtstar.
-        Older drivers may still pass damage_limit, strain_limit and geometry_limit.
-        These keywords are ignored.
+        Set params.dt in seconds before calling. The first step uses backward
+        Euler, including after restart. Later steps use variable-step BDF2.
+        max_dtstar caps every proposal in units of tau. First-attempt convergence
+        within growth_iterations (default 3) doubles the next step. A failure
+        retries at one fifth of the trial size, up to max_retries times.
         """
         from .multirate import MultirateStepper
+        from warnings import warn
+
+        unknown = legacy.keys() - {"macro_sweeps", "growth_sweeps", "damage_limit",
+                                   "strain_limit", "geometry_limit"}
+        if unknown:
+            raise TypeError(f"Unexpected enable_multirate option(s): {', '.join(sorted(unknown))}")
+        if legacy.get("macro_sweeps") is not None:
+            warn("macro_sweeps is ignored. Set model.max_its to limit outer iterations.",
+                 FutureWarning, stacklevel=2)
+        if legacy.get("growth_sweeps") is not None:
+            if growth_iterations is not None:
+                raise TypeError("Specify only growth_iterations when configuring timestep growth")
+            warn("growth_sweeps is deprecated. Use growth_iterations.",
+                 DeprecationWarning, stacklevel=2)
+            growth_iterations = legacy["growth_sweeps"]
         self._multirate = MultirateStepper(
-            self, fine_dtstar, max_dtstar, startup_dtstar, macro_sweeps,
-            growth_sweeps=growth_sweeps,
+            self, max_dtstar,
+            growth_iterations=3 if growth_iterations is None else growth_iterations,
+            max_retries=max_retries,
         )
 
-    def advance_multirate(self, remaining=np.inf):
-        """Solve and commit one physical step, capped by remaining time in units of tau.
+    def advance_multirate(self):
+        """Solve and commit one physical step.
 
-        Returns dtstar, flag, sweeps and attempts as attributes of the result.
-        Flag 4 is a converged fine step with the bottom-damage criterion met.
+        Returns dtstar, flag, iterations and attempts as attributes of the result.
+        Flag 4 means the bottom-damage criterion was met at the accepted endpoint.
         """
         if self._multirate is None:
             raise RuntimeError("Call enable_multirate() on the initialised or restored simulation")
-        return self._multirate.step(remaining)
+        return self._multirate.step()
 
     def timestep(self):
         """Commit a manually solved step and discard any adaptive history."""
