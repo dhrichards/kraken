@@ -1,7 +1,7 @@
 """Compiled updated-Lagrangian Maxwell–Glen momentum in plane strain and 3D.
 
 The FE space determines the dimension. Boundary values are displacement
-increments unless total=True, used by the legacy material-coordinate rift driver.
+increments unless total=True, used by the material-coordinate rift drivers.
 """
 
 import adios4dolfinx
@@ -17,25 +17,48 @@ from ..numerics import solvers
 from ..numerics.energy_splits import Koverμ
 from ._correction import Correction
 from ._geometry import MovingGrid
-from .elastic3d import engineering, scatter_volume, volume_buffers
 from .tensorquadrature import QuadratureState, rotate
 
 
 def _load_material(plane):
     # Import lazily so the UFL path still works from a source-only checkout.
     try:
-        if plane:
-            from ._multirate_material import update_checked
+        from . import _quadrature
 
-            return update_checked
-        from ._elastic3d import maxwell
-
-        return maxwell
+        return _quadrature.plane_strain if plane else _quadrature.volume
     except ImportError as exc:
         raise ImportError(
-            "Build the Kraken material extensions with "
+            "Build the Kraken material extension with "
             "'python3 setup.py build_ext --inplace --force'"
         ) from exc
+
+
+def engineering(e):
+    return ufl.as_vector([e[0, 0], e[1, 1], e[2, 2], 2 * e[1, 2], 2 * e[0, 2], 2 * e[0, 1]])
+
+
+def volume_buffers(stress, tangent, energy, ncells, points_per_cell):
+    """Write C results straight to owned fields when the block order permits."""
+    n = ncells * points_per_cell
+    buffers = []
+    for field, width in ((stress, 6), (tangent, 36), (energy, 1)):
+        dm = field.function_space.dofmap
+        if dm.bs != width:
+            raise RuntimeError("Unexpected quadrature block size")
+        ids = dm.list[:ncells].ravel()
+        values = field.x.array.reshape(-1, width)
+        if np.array_equal(ids, np.arange(n)):
+            buffers.append((values[:n], None, values))
+        else:
+            buffers.append((np.empty((n, width)), ids, values))
+    return buffers
+
+
+def scatter_volume(buffers, tangent):
+    """Copy back the non-contiguous fields after owned-cell evaluation."""
+    for j, (buf, ids, values) in enumerate(buffers):
+        if ids is not None and (tangent or j != 1):
+            values[ids] = buf
 
 
 def _plane_strain(e):

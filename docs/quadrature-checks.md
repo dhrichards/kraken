@@ -67,6 +67,15 @@ The updated rift test now uses the two-pass normalised L2 criterion and
 the 2D momentum tolerances. Relative to the earlier 3D driver the largest
 change of the d = 0.8 front was 6.78 × 10⁻⁶ m over the five states.
 
+After removing the intermediate 3D solvers, the first two-rank comparison
+with `12296ae` reproduced every array at all five rift states exactly.
+Across repeat launches the largest differences from that run were
+3.92 × 10⁻⁸ in damage and 3.16 × 10⁻⁸ m in the front position. The 450 m
+test reproduced the nodal and Gauss point arrays exactly on one rank.
+The combined C extension also reproduced both earlier compiled material
+updates exactly for 32,768 random points per dimension at each of
+Δt* = 0, 0.01 and 100.
+
 The 450 m shelf test is an instantaneous, zero-duration equilibrium with
 5 m cells and the same small mesh perturbation as the archived calculation.
 It tests reproducibility on this mesh. Crack positions may change on other
@@ -77,14 +86,14 @@ for a propagating production rift.
 
 ## Reproducing the fracture checks
 
-Build the extensions as described in [the installation guide](install.md).
+Build the extension as described in [the installation guide](install.md).
 Choose fresh output directories for each run.
 
 ```bash
 python3 scripts/intact.py --dim 3 --height 450 --h 5 --width 10 \
   --jitter .001 --minit 42 --tol 1e-6 --ksp 1e-8 --out intact450
 
-rift=(python3 scripts/viscorift3d.py --wet --updated --second \
+rift=(python3 scripts/viscorift3d.py --wet --second \
   --box 80 50 20 --seed 20 --cells 16 11 4 --ell 10 --Kic 546.04 \
   --free-float --steps 3 --ramp-days .4 --ramp-mm 1 --hold-days .08 \
   --hold-steps 1 --cell-fields --checkpoint-every 1)

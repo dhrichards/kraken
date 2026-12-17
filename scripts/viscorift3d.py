@@ -1,12 +1,10 @@
 """Displacement-controlled ramp and hold in a volume-meshed Maxwell–Glen shelf."""
 
+import argparse
 from time import perf_counter
 
 import numpy as np
-import ufl
-from dolfinx import fem
 from dolfinx.fem import petsc
-from kraken.momentum.maxwell3d import Maxwell3D
 from mpi4py import MPI
 from petsc4py import PETSc
 from rift3d import Output, advance, build, comm, log, options
@@ -15,21 +13,7 @@ from rift3d import Output, advance, build, comm, log, options
 def configure(p):
     p.description = __doc__
     p.set_defaults(safe_after=45)
-    p.add_argument(
-        "--updated",
-        action="store_true",
-        help="Q1 updated Lagrangian with Jaumann rotation (defaults to fourth-order AT1)",
-    )
-    p.add_argument(
-        "--second",
-        action="store_true",
-        help="use bounded second-order AT1 with either kinematic formulation",
-    )
-    p.add_argument(
-        "--no-jaumann",
-        action="store_true",
-        help="diagnostic only, suppress the spin correction on the updated mesh",
-    )
+    p.add_argument("--updated", action="store_true", help=argparse.SUPPRESS)
     p.add_argument(
         "--lift",
         action="store_true",
@@ -100,14 +84,7 @@ class Diagnostics:
             0.5 * np.sign(y) * (1 - x / L) * (1 + a.tilt * (2 * z / H - 1)),
             0.0,
         )
-        xyz = sim.msh.geometry.x[sim.msh.geometry.dofmap[: len(m.cells)]]
-        # Axis-aligned hexahedra, 2x2x2 equal-weight Gauss rule.
-        volume = np.prod(np.ptp(xyz, axis=1) * H, axis=1)
-        nq = len(m.quad_points)
-        if nq != 8:
-            raise ValueError("Expected degree-two quadrature")
-        self.V = np.repeat(volume / nq, nq)
-        np.testing.assert_allclose(comm.allreduce(self.V.sum()), L * W * H)
+        np.testing.assert_allclose(comm.allreduce(m.weights.sum()) * H**3, L * W * H)
         self.H = H
         self.energy_scale = self.pc * float(p.ucstar_float)
 
@@ -120,17 +97,13 @@ class Diagnostics:
         m.b.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)
         f = -self.pattern @ m.b.array_r[1::3]
         s = m._buffers[0][0]
-        if hasattr(m, "weights"):
-            self.V = m.weights.ravel() * self.H**3
+        volumes = m.weights.ravel() * self.H**3
         work = np.einsum("ij,ij->i", s, m.increment)
         if comm.allreduce(work.min(initial=0.0), op=MPI.MIN) < -1.0e-10:
             raise RuntimeError("Negative viscous work")
         return {
             "reaction_MN": comm.allreduce(f) * self.force_scale / 1.0e6,
-            "creep_J": comm.allreduce(work @ self.V) * self.energy_scale,
-            "max_trace_q": comm.allreduce(
-                np.max(abs(m.history[:, :3].sum(axis=1)), initial=0.0), op=MPI.MAX
-            ),
+            "creep_J": comm.allreduce(work @ volumes) * self.energy_scale,
         }
 
 
@@ -139,28 +112,9 @@ class ViscoOutput(Output):
         super().__init__(sim, a, scale)
         self.pc = pc
         self.strain = float(sim.params.ucstar_float)
-        if a.cell_fields or a.restart_from or a.checkpoint_every:
-            m = sim.momentum
-            points = fem.Expression(ufl.SpatialCoordinate(sim.msh), m.quad_points)
-            xyz = points.eval(sim.msh, m.cells).reshape(-1, 3) * a.box[2]
-            # Sort by physical Gauss point, independent of MPI partition
-            # and the local orientation of a hexahedron.
-            cells = [np.searchsorted(axis, v) - 1 for v, axis in zip(xyz.T, self.axes)]
-            bits = [
-                v > (axis[c] + axis[c + 1]) * 0.5 for v, axis, c in zip(xyz.T, self.axes, cells)
-            ]
-            ids = np.ravel_multi_index(cells, a.cells).reshape(-1, 8)
-            self.cid = ids[:, 0]
-            assert np.all(ids == self.cid[:, None])
-            self.qid = 8 * ids.ravel() + np.ravel_multi_index(bits, (2, 2, 2))
 
     def start_index(self, base, snap):
         a, m = self.a, self.sim.momentum
-        if (
-            bool(base.get("updated", False)) != a.updated
-            or bool(base.get("no_jaumann", False)) != a.no_jaumann
-        ):
-            raise ValueError("Cannot change kinematics on restart")
         if "viscous_gp" not in snap:
             raise ValueError("Restart needs a snapshot saved with --checkpoint-every N")
         i = int(snap["step"])
@@ -176,43 +130,20 @@ class ViscoOutput(Output):
             raise ValueError(
                 "Supply matching material, times and displacements through the checkpoint and at least one new step"
             )
-        q = snap["viscous_gp"]
-        if q.shape != (*a.cells, 8, 6) or not np.isfinite(q).all():
-            raise ValueError("Invalid Gauss point history")
-        if a.updated:
-            e = snap["elastic_gp"]
-            if e.shape != q.shape or not np.isfinite(e).all():
-                raise ValueError("Invalid elastic history")
-            m.set_elastic_gp(e.reshape(-1, 6)[self.qid])
-        m.history[:] = q.reshape(-1, 6)[self.qid]
+        m.history[:] = self.history(snap, "viscous_gp")
         m.sync_q()
-        m.q.x.scatter_forward()
         return i + 1
-
-    def collect(self, ids, v, n):
-        pieces = comm.gather((ids, v), root=0)
-        if comm.rank:
-            return None
-        a = np.empty((n, v.shape[1]))
-        for i, values in pieces:
-            a[i] = values
-        return a
 
     def extra(self, i):
         a, m = self.a, self.sim.momentum
-        fields = {"step": i}
+        fields = super().extra(i)
         n = int(np.prod(a.cells))
-        if a.checkpoint_every and (i % a.checkpoint_every == 0 or i == len(a.times) - 1):
-            if a.updated:
-                e = self.collect(self.qid, m.elastic_gp(), n * 8)
-                if comm.rank == 0:
-                    fields["elastic_gp"] = e.reshape(*a.cells, 8, 6)
+        if self.checkpoint(i):
             q = self.collect(self.qid, m.history, n * 8)
             if comm.rank == 0:
                 fields["viscous_gp"] = q.reshape(*a.cells, 8, 6)
         if a.cell_fields:
-            # Equal quadrature weights in each affine cell. Engineering
-            # shears are used for strain and physical shears for stress.
+            # Use the equilibrium geometry, before the mesh was advanced.
             values = np.column_stack(
                 (
                     m._buffers[0][0] * (self.pc / 1000),
@@ -221,11 +152,8 @@ class ViscoOutput(Output):
                 )
             )
             cells = values.reshape(-1, 8, 13)
-            if a.updated:
-                weights = m.last_weights
-                avg = np.einsum("ij,ijk->ik", weights, cells) / weights.sum(axis=1)[:, None]
-            else:
-                avg = cells.mean(1)
+            weights = m.last_weights
+            avg = np.einsum("ij,ijk->ik", weights, cells) / weights.sum(axis=1)[:, None]
             mean = self.collect(self.cid, avg, n)
             if comm.rank == 0:
                 v = mean.reshape(*a.cells, 13)
@@ -259,19 +187,7 @@ def main():
     if comm.bcast((a.out / "steps.csv").exists() if comm.rank == 0 else None, root=0):
         raise FileExistsError(f"{a.out} already contains a run")
     started = perf_counter()
-    if a.no_jaumann and not a.updated:
-        raise ValueError("--no-jaumann requires --updated")
-    if a.second and a.fourth:
-        raise ValueError("Choose --second or --fourth")
-    cls = Maxwell3D
-    if a.updated:
-        from functools import partial
-
-        from kraken.momentum.updated3d import UpdatedMaxwell3D
-
-        cls = partial(UpdatedMaxwell3D, jaumann=not a.no_jaumann)
-        a.fourth = not a.second
-    sim, set_opening, scale = build(a, cls)
+    sim, set_opening, scale = build(a)
     p = sim.params
     p.A0.value = a.A
     p.n.value = 3.0
@@ -304,28 +220,23 @@ def main():
         t = perf_counter()
         # Reactions and work must be integrated on the equilibrium mesh.
         # Exclude diagnostics from both timings but charge the full commit.
-        stats = advance(sim, a, commit=not a.updated)
+        stats = advance(sim, a, commit=False)
         elapsed = perf_counter() - t
-        if a.updated:
-            measured = diag.evaluate()
-            t = perf_counter()
-            sim.timestep()
-            elapsed += perf_counter() - t
-            m = sim.momentum
-            measured.update(
-                min_det_ratio=m.jmin,
-                max_det_ratio=m.jmax,
-                max_trace_q=comm.allreduce(
-                    np.max(abs(m.history[:, :3].sum(1)), initial=0.0), op=MPI.MAX
-                ),
-            )
-        else:
-            measured = diag.evaluate()
+        measured = diag.evaluate()
+        t = perf_counter()
+        sim.timestep()
+        elapsed += perf_counter() - t
+        m = sim.momentum
+        measured.update(
+            max_trace_q=comm.allreduce(
+                np.max(abs(m.history[:, :3].sum(1)), initial=0.0), op=MPI.MAX
+            ),
+        )
         stats.update(
             solve_s=comm.allreduce(elapsed, op=MPI.MAX), time_days=day, dt_days=dt, **measured
         )
         log(f"t={day:.5g} d  Q={stats['reaction_MN']:.4g} MN  creep={stats['creep_J']:.4g} J")
-        out.save(i, delta, stats, extra=out.extra(i))
+        out.save(i, delta, stats)
     if comm.rank == 0:
         out.file.close()
     comm.Barrier()

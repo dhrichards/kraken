@@ -1,8 +1,7 @@
 """Run directly with Python, or via pytest."""
 
 import numpy as np
-from kraken.momentum._elastic3d import maxwell, update
-from kraken.momentum._multirate_material import update_checked
+from kraken.momentum._quadrature import plane_strain, volume
 from test_elastic3d import LAM, NU, reference
 
 
@@ -10,7 +9,7 @@ def solve(x, dt, tangent=True):
     n = len(x)
     s, h, dq = np.empty((n, 6)), np.empty(n), np.empty((n, 6))
     D = np.empty((n, 6, 6)) if tangent else None
-    maxwell(x, s, D, h, dq, NU, dt)
+    volume(x, s, D, h, dq, NU, dt)
     return s, D, h, dq
 
 
@@ -53,10 +52,7 @@ def test_maxwell():
         np.testing.assert_allclose(D, D.transpose(0, 2, 1), atol=1.0e-11)
         assert np.min(np.linalg.eigvalsh(D)) > -1.0e-9
         if dt == 0:
-            se, De, he = np.empty_like(s), np.empty_like(D), np.empty_like(h)
-            update(x, se, De, he, NU)
-            for both in [(s, se), (h, he), (D, De)]:
-                np.testing.assert_allclose(*both, atol=1.0e-10)
+            np.testing.assert_array_equal(dq, 0.0)
         err = []
         for i in range(6):
             step = np.zeros_like(x)
@@ -79,7 +75,7 @@ def test_plane():
     )
     out = np.empty((len(x), 15))
     for dt in (0.1, 10.0, 100.0):
-        assert update_checked(inputs, out, dt, NU, 1.0)
+        assert plane_strain(inputs, out, dt, NU, 1.0)
         s, D, _, q = solve(x, dt)
         i = [0, 2, 4]
         exact = np.column_stack((q[:, i] / [1, 1, 2], s[:, i], D[:, i, :][:, :, i].reshape(-1, 9)))
@@ -135,8 +131,8 @@ def test_lagged_and_linear_plane_limit():
         (0.6, np.linspace(0.0, 2.0, len(x))),
     ]:
         inputs[:, 6] = 1.0 if f is None else f
-        assert update_checked(inputs, out, 3.0, NU, theta)
-        maxwell(x, s, D, h, q, NU, 3.0, theta, f)
+        assert plane_strain(inputs, out, 3.0, NU, theta)
+        volume(x, s, D, h, q, NU, 3.0, theta, f)
         i = [0, 2, 4]
         expected = np.column_stack(
             (q[:, i] / [1.0, 1.0, 2.0], s[:, i], D[:, i, :][:, :, i].reshape(-1, 9))
@@ -144,6 +140,6 @@ def test_lagged_and_linear_plane_limit():
         np.testing.assert_allclose(out, expected, atol=1.0e-10, rtol=1.0e-9)
         previous = out.copy()
         out.fill(np.nan)
-        assert update_checked(inputs, out, 3.0, NU, theta, False)
+        assert plane_strain(inputs, out, 3.0, NU, theta, False)
         np.testing.assert_array_equal(out[:, :6], previous[:, :6])
         assert np.isnan(out[:, 6:]).all()

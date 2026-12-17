@@ -125,8 +125,7 @@ def test_outer_policy():
 
 def test_creep_uses_corrected_2d_iterate():
     """A pure shear for which stopping on the old 3D residual gives a different last iterate."""
-    from kraken.momentum._elastic3d import maxwell
-    from kraken.momentum._multirate_material import update_checked
+    from kraken.momentum._quadrature import plane_strain, volume
 
     nu, dt, shear = 0.325, 0.1, 0.3864
     # In simple shear with g=1, I = (2 e_xz / (1 + 2a))^2.
@@ -147,10 +146,10 @@ def test_creep_uses_corrected_2d_iterate():
     expect = [shear - shear / r, sigma, tangent]
     out = np.empty((1, 15))
     x = np.array([[0.0, 0.0, 0.0, shear, 1.0, 0.0, 0.0]])
-    assert update_checked(x, out, dt, nu, 1.0)
+    assert plane_strain(x, out, dt, nu, 1.0)
     np.testing.assert_allclose(out[0, [2, 5, 14]], expect, atol=3.0e-15, rtol=0.0)
     y = np.array([[0.0, 0.0, 0.0, 0.0, 2.0 * shear, 0.0, 1.0, 0.0]])
     s, D = np.empty((1, 6)), np.empty((1, 6, 6))
     q = np.empty_like(s)
-    maxwell(y, s, D, np.empty(1), q, nu, dt)
+    volume(y, s, D, np.empty(1), q, nu, dt)
     np.testing.assert_allclose([q[0, 4] / 2, s[0, 4], D[0, 4, 4]], expect, atol=3.0e-15, rtol=0.0)

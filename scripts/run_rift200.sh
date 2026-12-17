@@ -20,7 +20,7 @@ for name in "$@"; do
     more=()
     extra=()
     mesh=strip
-    common=(--wet --updated --second)
+    common=(--wet --second)
     ramp=(--ramp-days .4 --steps 10 --ramp-mm 5 --hold-days .08 --hold-steps 2)
     supports=(--free-float)
     strength=546.04

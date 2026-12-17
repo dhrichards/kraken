@@ -1,16 +1,16 @@
 """Intact, prestressed ice-shelf interior. Independent 2D and 3D Kraken solves."""
 
 import argparse, json, time, resource, csv
+from functools import partial
 from pathlib import Path
 import numpy as np
 import ufl
 from mpi4py import MPI
-from petsc4py import PETSc
 from dolfinx import fem, mesh
-from dolfinx.fem import petsc
 import kraken as kr
 from kraken.momentum.elastic import Elasticity
-from kraken.momentum.updated3d import UpdatedMaxwell3D
+from kraken.momentum import TensorQuadrature
+from kraken.momentum._correction import Correction
 from kraken.damage.lowerorder import AT1
 from rift3d import mix
 
@@ -33,14 +33,11 @@ def grid_shape(length, spacing):
     return n
 
 
-class Plane(Elasticity):
+class Plane(Correction, Elasticity):
     """Kraken's 2D plane-strain UFL stress, Jacobian and energy.
     Share the one-correction outer iteration and linear solve with 3D."""
 
-    from kraken.momentum.elastic3d import Elasticity3D as _E
-
-    residual = _E.residual
-    solve = _E.solve
+    solve = Correction._correct
 
     def __init__(self, sim):
         super().__init__(sim)
@@ -58,31 +55,10 @@ class Plane(Elasticity):
         pass  # The 2D stress and drive are UFL expressions, evaluated at assembly.
 
     def setup_solver(self):
-        self._rhs, self._a = fem.form(-self.F), fem.form(self.J)
-        self.b, self.A = petsc.create_vector(self._rhs), petsc.create_matrix(self._a)
-        self.correction = fem.Function(self.W)
-        self.nlinear = self.nsetup = self.age = self.nmatrix = 0
         self.direct = not self.sim.iterative_plane
         self.rebuild = 12
-        k = self.solver = PETSc.KSP().create(self.sim.msh.comm)
-        k.setOperators(self.A)
-        if self.direct:
-            k.setType("preonly")
-            k.getPC().setType("lu")
-            k.getPC().setFactorSolverType("mumps")
-        else:
-            k.setType("cg")
-            k.setNormType(PETSc.KSP.NormType.UNPRECONDITIONED)
-            k.getPC().setType("gamg")
-            self.A.setBlockSize(2)
-            vec = self.A.createVecRight()
-            n = vec.local_size // 2
-            X = self.W.tabulate_dof_coordinates()[:n, :2].copy()
-            X -= comm.allreduce(X.sum(axis=0)) / (vec.size // 2)
-            vec.array[:] = X.ravel()
-            self._rb = PETSc.NullSpace().createRigidBody(vec)
-            self.A.setNearNullSpace(self._rb)
-            vec.destroy()
+        self._setup_correction()
+        self._setup_ksp()
 
 
 def main():
@@ -166,7 +142,6 @@ def main():
     sim.plane_jaumann = a.plane_jaumann
     sim.order = 1
     sim.quad_degree = 2
-    sim.rift_wet = True
     sim.rift_direct = a.direct
     sim.rift_rebuild = 12
     p = sim.params
@@ -194,7 +169,8 @@ def main():
             b.append(fem.dirichletbc(value, ids, sub))
         return b
 
-    sim.setup(Plane if two else UpdatedMaxwell3D, AT1, [ends, lambda V: []])
+    solver = Plane if two else partial(TensorQuadrature, total=True, wet=True, inertia=False)
+    sim.setup(solver, AT1, [ends, lambda V: []])
     mom, damage = sim.momentum, sim.damage
     mom.initial_infinite_shelf()
 

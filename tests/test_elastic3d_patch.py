@@ -4,10 +4,12 @@ Run as a script under MPI or in serial. This exercises all six strains,
 the distributed quadrature order, degradation and the iterative solve.
 """
 
+from functools import partial
+
 import kraken as kr
 import numpy as np
 from dolfinx import fem, mesh
-from kraken.momentum.elastic3d import Elasticity3D
+from kraken.momentum import TensorQuadrature
 from mpi4py import MPI
 
 
@@ -28,7 +30,9 @@ def test_elastic3d_patch():
         )
         return [fem.dirichletbc(g, ids)]
 
-    sim.setup(Elasticity3D, kr.damage.lowerorder.AT1, [bc, lambda V: []])
+    sim.params.dt.value = 0.0
+    solver = partial(TensorQuadrature, wet=False, total=True, inertia=False)
+    sim.setup(solver, kr.damage.lowerorder.AT1, [bc, lambda V: []])
     mom = sim.momentum
     sim.damage.d.x.array[:] = 0.35
     for _ in range(15):

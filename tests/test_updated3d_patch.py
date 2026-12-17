@@ -1,9 +1,11 @@
 """Distributed affine tests of the updated Lagrangian Maxwell solver."""
 
+from functools import partial
+
 import kraken as kr
 import numpy as np
 from dolfinx import fem, mesh
-from kraken.momentum.updated3d import UpdatedMaxwell3D
+from kraken.momentum import TensorQuadrature
 from mpi4py import MPI
 
 comm = MPI.COMM_WORLD
@@ -41,7 +43,8 @@ def test_updated():
         )
         return [fem.dirichletbc(support[0], ix)]
 
-    sim.setup(UpdatedMaxwell3D, kr.damage.higherorder.AT1Bounded, [bc, lambda V: []])
+    solver = partial(TensorQuadrature, wet=False, total=True, inertia=False)
+    sim.setup(solver, kr.damage.higherorder.AT1Bounded, [bc, lambda V: []])
     m, p = sim.momentum, sim.params
     scale = float(p.ucstar_float)
     orig = grid.geometry.x.copy()

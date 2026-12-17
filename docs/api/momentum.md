@@ -60,7 +60,7 @@ The storage figures refer only to the finite element material tangent.
 Plane-strain scratch space holds at most 8,192 rows of 15 doubles per rank.
 
 The principal no-tension branches, scalar creep solve and its tangent
-correction live in `kraken/momentum/_principal.h`. Both mappings use the
+correction live in `kraken/momentum/_quadrature.c`. Both mappings use the
 same scalar Newton loop as the 2D calving code at `b26eb29`. It stops when
 `abs(delta_a) < 1e-7 * (1 + a)`, applies the correction and evaluates the
 stress and tangent at the corrected creep multiplier. A zero correction
@@ -90,7 +90,7 @@ exponents are 1 and 3. The native solvers require real double precision.
   damage, either scalar `lowerorder.AT1` or mixed `higherorder.AT1Bounded`.
   During BDF2 the increment BC belongs to the effective solve interval.
   For time-dependent prescribed openings on material labels the existing
-  [rift driver](../updated3d.md) uses total displacement and a prescribed
+  [rift driver](../rift3d.md) uses total displacement and a prescribed
   time grid. It retains the original loading schedule.
 
 ## Convergence and retries
@@ -116,12 +116,13 @@ sequence stops on failure without committing the failed step.
 ## Compatibility
 
 `TensorMultirate` is an alias of `TensorQuadrature`.
-`UpdatedMaxwell3D` is a small adapter for the rift driver that selects
-total displacement, quasistatic mechanics and the original wet/dry switch.
 The original 2D UFL solver remains available as `kraken.momentum.TensorUFL`
 or `kraken.momentum.tensorquadrature.Tensor`. Existing calls to
 `Simulation.setup()` without a solver still select that reference.
-The fixed-mesh elastic and Maxwell examples remain separate controls.
+
+Both 3D rift drivers use `TensorQuadrature` with `total=True`, `inertia=False`
+and the chosen value of `wet`. For an elastic step set `sim.params.dt.value = 0.0`.
+Use a positive interval in seconds for Maxwell–Glen creep.
 
 ## Adaptive stepping for a floating shelf
 
@@ -173,7 +174,7 @@ set up the same model and physical parameters on that mesh and call
 `sim.read_checkpoint(filename, t)`. The reference cell measures and
 material coordinates are recovered from the saved mass ratios and
 displacement. The first subsequent adaptive step uses backward Euler.
-The rift driver's NPZ restart format is unchanged.
+The [rift drivers](../rift3d.md) use NPZ checkpoints with material coordinates and strain history.
 
 ## API
 

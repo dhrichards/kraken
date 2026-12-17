@@ -1,6 +1,6 @@
 # Moving 3D rift with second-order AT1
 
-Run these examples from the Kraken source directory using DOLFINx 0.9, real PETSc, mpi4py, NumPy and a C compiler. The wrapper builds the two C extensions and saves the material grid axes. Each experiment needs a new output directory. By default it uses three MPI ranks. Set NP or PYTHON to select the rank count or interpreter.
+Run these examples from the Kraken source directory using DOLFINx 0.9, real PETSc, mpi4py, NumPy and a C compiler. The wrapper builds the shared C extension and saves the material grid axes. Each experiment needs a new output directory. By default it uses three MPI ranks. Set NP or PYTHON to select the rank count or interpreter.
 
 ```bash
 bash scripts/run_rift200.sh results fast onsetWide
@@ -18,7 +18,7 @@ export PYTHONPATH="$PWD:${PYTHONPATH:-}"
 python3 setup.py build_ext --inplace
 python3 scripts/make_rift_grids.py --out axes
 mpirun -n 3 python3 scripts/viscorift3d.py \
-    --wet --updated --second --free-float --Kic 546.04 --ell 10 \
+    --wet --second --free-float --Kic 546.04 --ell 10 \
     --axes-file axes/strip.json --seed 300 --ramp-mm 5 --ramp-days .4 \
     --steps 10 --hold-days .08 --hold-steps 2 --safe-after 400 \
     --max-its 600 --checkpoint-every 9 --out small200
@@ -26,7 +26,7 @@ mpirun -n 3 python3 scripts/viscorift3d.py \
 
 ## Model
 
-Use `--updated --second` for the updated Lagrangian Q1 Maxwell–Glen solver with first-order Jaumann rotation and Kraken's bounded lower-order AT1. The irreversible damage field is scalar Q1, with free normal derivative on the exterior. Its local crack density is \(3(d/\ell + \ell |\nabla d|^2)/8\). There is no auxiliary Laplacian. The code retains the rotation, ice mass conservation, moving water loads and convergence checks described in [updated3d.md](updated3d.md). The original `--updated` option alone still selects fourth-order AT1.
+Use `--second` for the updated Lagrangian Q1 Maxwell–Glen solver with first-order Jaumann rotation and Kraken's bounded lower-order AT1. The irreversible damage field is scalar Q1, with free normal derivative on the exterior. Its local crack density is \(3(d/\ell + \ell |\nabla d|^2)/8\). There is no auxiliary Laplacian. The code retains the rotation, ice mass conservation, moving water loads and convergence checks described in [the rift guide](rift3d.md). Use `--fourth` to select fourth-order AT1.
 
 The shelf measures 1200 by 600 by 200 m in the x, y and z directions. The base starts at z = 0 and the waterline is at 180 m. A fully damaged strip extends from x = 0 to 300 m through the thickness between y = −5 and +5 m. The damage lower bound preserves the starter. Damage may grow anywhere. The refinement pattern assumes forward propagation along y = 0 and will underresolve fracture that turns into the coarse cells. The grid moves with the material throughout the calculation. There is no remeshing.
 

@@ -15,7 +15,7 @@ Once this conda environment is set up, you can then install this from source:
 pip install .
 ```
 
-The compiled `TensorQuadrature` solver uses two C extensions. Rebuild both
+The compiled `TensorQuadrature` solver uses one C extension. Rebuild it
 in the same environment as DOLFINx after applying a source patch. The
 working tree also imports `adios4dolfinx`. The tests use `pytest`.
 
@@ -23,7 +23,7 @@ working tree also imports `adios4dolfinx`. The tests use `pytest`.
 export PYTHONPATH="$PWD:${PYTHONPATH:-}"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 python3 setup.py build_ext --inplace --force
-python3 -c 'from kraken.momentum import _multirate_material, _elastic3d'
+python3 -c 'from kraken.momentum._quadrature import plane_strain, volume'
 python3 -m pytest -q tests
 mpirun -n 2 python3 -m pytest -q tests
 python3 scripts/check_quadrature.py

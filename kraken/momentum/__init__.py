@@ -2,7 +2,6 @@ from . import base, elastic, tensor, tensorquadrature, tensorlinearised, elastic
 from .quadrature import TensorQuadrature
 from .tensorquadrature import Tensor as TensorUFL
 from . import tensorquadrature_multirate
-from . import elastic3d, maxwell3d, updated3d
 
 # Defer the optional JAX dependency until its adapter is requested.
 def __getattr__(name):

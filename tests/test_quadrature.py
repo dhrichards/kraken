@@ -12,7 +12,6 @@ from kraken.base import Simulation
 from kraken.damage.lowerorder import AT1
 from kraken.momentum import TensorQuadrature
 from kraken.momentum.tensorquadrature_multirate import TensorMultirate
-from kraken.momentum.updated3d import UpdatedMaxwell3D
 
 comm = MPI.COMM_WORLD
 
@@ -68,7 +67,6 @@ def exact(trial, dt):
 @pytest.mark.parametrize("nonlinear", ["snes", "staggered"])
 def test_bdf2_shear(dim, linear, nonlinear):
     assert TensorMultirate is TensorQuadrature
-    assert issubclass(UpdatedMaxwell3D, TensorQuadrature)
     sim, support = shear(dim, linear, nonlinear)
     m, p = sim.momentum, sim.params
     n = 3 if dim == 2 else 6

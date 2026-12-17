@@ -1,7 +1,7 @@
 """Numerical checks away from the switching surfaces of the 3D split."""
 
 import numpy as np
-from kraken.momentum._elastic3d import update
+from kraken.momentum._quadrature import volume
 
 NU = 0.325
 LAM = 2 * NU / (1 - 2 * NU)
@@ -38,7 +38,9 @@ def test_elastic3d():
     x[:, 6:] = rng.uniform(size=(len(x), 2))
     x[:4, :6] = [[1, 1, 1, 0, 0, 0], [-1, -1, -1, 0, 0, 0], [0] * 6, [-1, -1, 2, 0, 0, 0]]
     s, D, psi = np.empty((len(x), 6)), np.empty((len(x), 6, 6)), np.empty(len(x))
-    update(x, s, D, psi, NU)
+    dq = np.empty_like(s)
+    volume(x, s, D, psi, dq, NU, 0.0)
+    np.testing.assert_array_equal(dq, 0.0)
     s_ref, psi_ref, branch = reference(x)
     assert len(set(branch)) == 4
     np.testing.assert_allclose(s, s_ref, atol=1e-12, rtol=1e-12)

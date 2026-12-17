@@ -1,9 +1,11 @@
 """Check Maxwell history on a distributed solid with a time-varying pure shear."""
 
+from functools import partial
+
 import kraken as kr
 import numpy as np
 from dolfinx import fem, mesh
-from kraken.momentum.maxwell3d import Maxwell3D
+from kraken.momentum import TensorQuadrature
 from mpi4py import MPI
 
 
@@ -21,9 +23,11 @@ def test_maxwell3d_patch():
         )
         return [fem.dirichletbc(boundary[0], ids)]
 
-    sim.setup(Maxwell3D, kr.damage.lowerorder.AT1, [bc, lambda V: []])
+    solver = partial(TensorQuadrature, wet=False, total=True, inertia=False, jaumann=False)
+    sim.setup(solver, kr.damage.lowerorder.AT1, [bc, lambda V: []])
     m, p = sim.momentum, sim.params
     prev = np.zeros(6)
+    previous_gradient = np.zeros((3, 3))
     err = np.zeros(4)
     for i, (xy, xz, yz, dt) in enumerate(
         [
@@ -35,7 +39,13 @@ def test_maxwell3d_patch():
         ]
     ):
         grad = np.array([[0.0, xy, xz], [0.0, 0.0, yz], [0.0, 0.0, 0.0]])
-        boundary[0].interpolate(lambda x, grad=grad: grad @ x)
+        # Apply each increment on the last accepted mesh. Disable spin here to
+        # isolate creep. The independent rotation test includes the Jaumann term.
+        X = m.W.tabulate_dof_coordinates().copy()
+        target = m.w_prev_time.x.array.reshape(-1, 3) + X @ (grad - previous_gradient).T
+        boundary[0].x.array[:] = target.ravel()
+        boundary[0].x.scatter_forward()
+        previous_gradient = grad
         p.dt.value = float(dt * p.τ_float)
         # Undamaged shear. Solve the scalar equation for the stress ratio
         # r + 2 dt |s_trial|^2 r^3 = 1 by bisection, independent of the FE law.
@@ -55,7 +65,7 @@ def test_maxwell3d_patch():
             m.solve()
             m.revert()
             np.testing.assert_array_equal(m.history, old)
-            np.testing.assert_array_equal(m.u.x.array, m.u_prev_time.x.array)
+            np.testing.assert_array_equal(m.u.x.array, m.w_prev_time.x.array)
         for _ in range(20):
             m.solve(safeguard=True)
             residual = m.residual()
@@ -63,12 +73,11 @@ def test_maxwell3d_patch():
                 break
         np.testing.assert_array_equal(m.history, old)
         sim.timestep()
-        X = m.W.tabulate_dof_coordinates()
         err = np.maximum(
             err,
             [
                 residual,
-                abs(m.u.x.array.reshape(-1, 3) - X @ grad.T).max(),
+                abs(m.u.x.array.reshape(-1, 3) - target).max(),
                 abs(m.history - new).max(),
                 abs(m._buffers[0][0] - exact).max(),
             ],

@@ -4,15 +4,17 @@ import argparse
 import csv
 import json
 import resource
+from functools import partial
 from pathlib import Path
 from time import perf_counter
 
 import numpy as np
+import ufl
 from dolfinx import fem, mesh
 from mpi4py import MPI
 
 import kraken as kr
-from kraken.momentum.elastic3d import Elasticity3D
+from kraken.momentum import TensorQuadrature
 
 comm = MPI.COMM_WORLD
 
@@ -44,7 +46,7 @@ def options(configure=None):
     p.add_argument(
         "--free-float",
         action="store_true",
-        help="wet updated solver only, allow hydrostatic heave and pitch, retain one x anchor",
+        help="with --wet, allow hydrostatic heave and pitch, retain one x anchor",
     )
     p.add_argument("--box", type=float, nargs=3, default=(240.0, 120.0, 40.0), help="L W H in m")
     p.add_argument("--seed", type=float, default=60.0, help="initial edge crack length in m")
@@ -54,6 +56,7 @@ def options(configure=None):
         "--tilt", type=float, default=0.0, help="relative opening gradient through the thickness"
     )
     if configure is None:
+        p.set_defaults(checkpoint_every=1, cell_fields=False)
         p.add_argument(
             "--loads",
             type=float,
@@ -63,8 +66,11 @@ def options(configure=None):
     else:
         p.set_defaults(loads=[0.0])
     p.add_argument("--solver", choices=["amg", "lu"], default="amg")
+    order = p.add_mutually_exclusive_group()
+    order.add_argument("--second", action="store_true", help="bounded second-order AT1 (default)")
+    order.add_argument("--fourth", action="store_true", help="mixed fourth-order AT1")
     p.add_argument(
-        "--fourth", action="store_true", help="mixed fourth-order AT1 instead of second-order AT1"
+        "--no-jaumann", action="store_true", help="disable the spin correction for diagnostics"
     )
     p.add_argument(
         "--safe-after",
@@ -83,7 +89,7 @@ def options(configure=None):
     p.add_argument(
         "--tol",
         type=float,
-        help="normalised L2 damage tolerance with --updated, otherwise maximum nodal increment",
+        help="normalised L2 damage tolerance",
     )
     p.add_argument(
         "--ftol",
@@ -95,8 +101,14 @@ def options(configure=None):
     if configure is not None:
         configure(p)
     a = p.parse_args()
-    if a.free_float and not (getattr(a, "updated", False) and a.wet):
-        p.error("--free-float requires --wet --updated")
+    # The old viscoelastic --updated invocation selected fourth order unless
+    # --second was explicit. Preserve that choice when replaying old commands.
+    if getattr(a, "updated", False) and not a.second:
+        a.fourth = True
+    a.second = not a.fourth
+    a.updated = True  # Checkpoint metadata. Only moving meshes are supported.
+    if a.free_float and not a.wet:
+        p.error("--free-float requires --wet")
     if a.axes_file:
         if a.grade_y:
             p.error("--axes-file already sets grading")
@@ -114,10 +126,6 @@ def options(configure=None):
         a.axes = [x.tolist() for x in xyz]
     _nx, ny, _nz = a.cells
     L, _W, _H = a.box
-    if not getattr(a, "updated", False):
-        a.max_its = 350 if a.max_its is None else a.max_its
-        a.tol = 2.0e-5 if a.tol is None else a.tol
-        a.ftol = 1.0e-7 if a.ftol is None else a.ftol
     if a.safe_after < 0 or any(
         v is not None and v <= 0 for v in (a.tol, a.ftol, a.ksp_rtol, a.max_its)
     ):
@@ -179,7 +187,7 @@ def put_damage(dmg, values):
     dmg.w.x.scatter_forward()
 
 
-def build(a, momentum_cls=Elasticity3D):
+def build(a):
     L, W, H = a.box
     msh = mesh.create_box(
         comm,
@@ -198,9 +206,11 @@ def build(a, momentum_cls=Elasticity3D):
         y[:] = yaxis[np.rint((y * H / W + 0.5) * a.cells[1]).astype(int)] / H
     sim = kr.base.Simulation(msh)
     sim.order, sim.quad_degree = 1, 2
-    sim.rift_direct, sim.rift_wet, sim.rift_rebuild = a.solver == "lu", a.wet, a.pc_period
+    sim.rift_rebuild = a.pc_period
     p = sim.params
     p.H.value, p.l.value, p.Kic.value = H, a.ell, a.Kic * 1000
+    # Zero creep interval for the elastic load path and the initial equilibrium.
+    p.dt.value = 0.0
     mm_per_u = float(p.ucstar_float) * H * 1000
     side = []
 
@@ -232,19 +242,22 @@ def build(a, momentum_cls=Elasticity3D):
             bc.append(fem.dirichletbc(fem.Function(space), ids, sub))
         return bc
 
-    sim.setup(
-        momentum_cls, FourthOrder if a.fourth else kr.damage.lowerorder.AT1, [bcs, lambda V: []]
+    momentum = partial(
+        TensorQuadrature,
+        total=True,
+        wet=a.wet,
+        inertia=False,
+        jaumann=not a.no_jaumann,
+        linear=a.solver,
     )
+    sim.setup(momentum, FourthOrder if a.fourth else kr.damage.lowerorder.AT1, [bcs, lambda V: []])
     mom, dmg = sim.momentum, sim.damage
-    if getattr(a, "updated", False):
-        sim.max_its = a.max_its = sim.max_its if a.max_its is None else a.max_its
-        sim.tol = a.tol = sim.tol if a.tol is None else a.tol
-        mom.force_tolerance = a.ftol = mom.force_tolerance if a.ftol is None else a.ftol
-    else:
-        dmg.solver.setTolerances(atol=1.0e-11, rtol=1.0e-9, stol=0.0, max_it=100)
+    sim.max_its = a.max_its = sim.max_its if a.max_its is None else a.max_its
+    sim.tol = a.tol = sim.tol if a.tol is None else a.tol
+    mom.force_tolerance = a.ftol = mom.force_tolerance if a.ftol is None else a.ftol
     if a.wet:
         mom.initial_infinite_shelf()
-    if not sim.rift_direct:
+    if not mom.direct:
         mom.solver.setTolerances(rtol=a.ksp_rtol)
         k = dmg.solver.getKSP()
         k.setType("gmres" if a.fourth else "cg")
@@ -307,10 +320,8 @@ def advance(sim, a, *, commit=True):
     mom, dmg = sim.momentum, sim.damage
     history = []
     prev = np.inf
-    updated = getattr(a, "updated", False)
-    if updated:
-        normalization = sim.damage_normalization()
-        previous_l2 = 100.0
+    normalization = sim.damage_normalization()
+    previous_l2 = 100.0
     last = -10
     stats = np.array([mom.nmatrix, mom.nsetup, mom.nlinear])
     vi = 0
@@ -333,15 +344,12 @@ def advance(sim, a, *, commit=True):
             raise RuntimeError("Bad damage or force residual")
         if it % 25 == 0:
             log(f"  iteration {it:3d}  max|dd| {err:.3g}  pre-correction |F| {mom.pre_norm:.3g}")
-        if updated:
-            error_l2 = sim.damage_increment(normalization)
-            ready = sim.damage_converged(it, error_l2, previous_l2)
-            previous_l2 = error_l2
-        else:
-            ready = err <= a.tol
+        error_l2 = sim.damage_increment(normalization)
+        ready = sim.damage_converged(it, error_l2, previous_l2)
+        previous_l2 = error_l2
         if ready:
             force = mom.residual()
-            limit = mom.force_limit() if updated else a.ftol
+            limit = mom.force_limit()
             if force <= limit:
                 break
         if err > prev * 1.2:
@@ -355,7 +363,7 @@ def advance(sim, a, *, commit=True):
     violation = comm.allreduce(
         np.max(np.maximum(damage_part(dmg, dmg.w_prev_time) - d, d - 1.0), initial=0.0), op=MPI.MAX
     )
-    if violation > (1.0e-9 if updated else 1.0e-10):
+    if violation > 1.0e-9:
         raise RuntimeError("Irreversibility or upper bound violated")
     if commit:
         sim.timestep()
@@ -367,7 +375,8 @@ def advance(sim, a, *, commit=True):
         "linear_its": linear,
         "vi_its": vi,
         "dd_inf": err,
-        **({"dd_l2": error_l2, "force_limit": limit} if updated else {}),
+        "dd_l2": error_l2,
+        "force_limit": limit,
         "force": force,
         "vi_res": dmg.solver.getFunctionNorm(),
         "bound_error": violation,
@@ -396,6 +405,20 @@ class Output:
             pos = space.tabulate_dof_coordinates()[:n] * a.box[2]
             ijk = [np.searchsorted((x[:-1] + x[1:]) * 0.5, v) for v, x in zip(pos.T, self.axes)]
             self.maps.append((n, np.ravel_multi_index(ijk, self.shape)))
+        if a.restart_from or (not a.no_fields and (a.checkpoint_every or a.cell_fields)):
+            m = sim.momentum
+            points = fem.Expression(ufl.SpatialCoordinate(sim.msh), m.quad_points)
+            xyz = points.eval(sim.msh, m.cells).reshape(-1, 3) * a.box[2]
+            # Sort by physical Gauss point, independent of MPI partition
+            # and the local orientation of a hexahedron.
+            cells = [np.searchsorted(axis, v) - 1 for v, axis in zip(xyz.T, self.axes)]
+            bits = [
+                v > (axis[c] + axis[c + 1]) * 0.5 for v, axis, c in zip(xyz.T, self.axes, cells)
+            ]
+            ids = np.ravel_multi_index(cells, a.cells).reshape(-1, 8)
+            self.cid = ids[:, 0]
+            assert np.all(ids == self.cid[:, None])
+            self.qid = 8 * ids.ravel() + np.ravel_multi_index(bits, (2, 2, 2))
         self.csv = None
         if comm.rank == 0:
             a.out.mkdir(exist_ok=True, parents=True)
@@ -422,13 +445,15 @@ class Output:
         return start
 
     def restore(self):
-        # Read only the nodal primary variables. Static elasticity has an
-        # unchanging reference state, and the next VI recomputes the Laplacian.
-        # Repartitioning across a different rank count is allowed.
+        # Restore on the original material grid, then move it to the saved
+        # displacement once. The ordering also permits a change in MPI ranks.
         a, sim = self.a, self.sim
         path = a.restart_from
         base = json.loads((path.parent / "config.json").read_text())
+        if not base.get("updated"):
+            raise ValueError("Fixed-mesh snapshots lack the moving-mesh elastic history")
         for key in [
+            "no_jaumann",
             "cells",
             "box",
             "seed",
@@ -446,6 +471,7 @@ class Output:
             for k, v in zip("xyz", self.axes):
                 np.testing.assert_allclose(snap[k], v, atol=1.0e-10, rtol=0.0)
             start = self.start_index(base, snap)
+            sim.momentum.set_elastic_gp(self.history(snap, "elastic_gp"))
             d, u = snap["damage"], snap["u_mm"]
             if (
                 d.shape != self.shape
@@ -463,7 +489,38 @@ class Output:
             sim.timestep()
         return start
 
-    def save(self, index, delta, stats, extra=None):
+    def history(self, snap, key):
+        if key not in snap:
+            raise ValueError(f"Restart requires a checkpoint containing {key}")
+        values = snap[key]
+        if values.shape != (*self.a.cells, 8, 6) or not np.isfinite(values).all():
+            raise ValueError(f"Invalid {key} history")
+        return values.reshape(-1, 6)[self.qid]
+
+    def collect(self, ids, v, n):
+        pieces = comm.gather((ids, v), root=0)
+        if comm.rank:
+            return None
+        a = np.empty((n, v.shape[1]))
+        for i, values in pieces:
+            a[i] = values
+        return a
+
+    def checkpoint(self, i):
+        a = self.a
+        return a.checkpoint_every and (i % a.checkpoint_every == 0 or i == len(a.loads) - 1)
+
+    def extra(self, i):
+        fields = {"step": i}
+        if self.checkpoint(i):
+            e = self.collect(
+                self.qid, self.sim.momentum.elastic_gp(), 8 * int(np.prod(self.a.cells))
+            )
+            if comm.rank == 0:
+                fields["elastic_gp"] = e.reshape(*self.a.cells, 8, 6)
+        return fields
+
+    def save(self, index, delta, stats):
         a, sim = self.a, self.sim
         d, u = damage_part(sim.damage, sim.damage.w), sim.momentum.u.x.array.reshape(-1, 3)
         (nd, id_d), (nu, id_u) = self.maps
@@ -472,8 +529,11 @@ class Output:
             pieces = comm.gather((id_d[mid], d[:nd][mid], None, None), root=0)
         else:
             pieces = comm.gather((id_d, d[:nd], id_u, u[:nu]), root=0)
+            extra = self.extra(index)
         peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
         stats.update(
+            min_det_ratio=sim.momentum.jmin,
+            max_det_ratio=sim.momentum.jmax,
             peak_rank_MiB=comm.allreduce(peak, op=MPI.MAX),
             sum_peak_MiB=comm.allreduce(peak, op=MPI.SUM),
         )
@@ -501,7 +561,7 @@ class Output:
                 damage=D,
                 u_mm=U,
                 front80=fronts[8],
-                **(extra or {}),
+                **extra,
                 **{k: stats[k] for k in ("time_days", "dt_days") if k in stats},
             )
         row = dict(
