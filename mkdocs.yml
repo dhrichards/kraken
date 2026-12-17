@@ -12,7 +12,9 @@ nav:
   - About: index.md
   - Install: install.md
   - Tutorials:
-    - Elastic Iceberg: tutorials/1_elastic_iceberg.py
+    - Elastic iceberg: tutorials/1_elastic_iceberg.py
+    - Thin-edge calving: tutorials/iceshelf_calving.py
+    - A viscoelastic rift in 3D: tutorials/rift3d.py
   - API:
     - Base: api/base.md
     - Damage: api/damage.md
@@ -26,7 +28,9 @@ nav:
 plugins:
   - search
   - mkdocstrings
-  - mkdocs-jupyter
+  - mkdocs-jupyter:
+      include_source: true
+      markdown_cell_processor: mkdocs
 
 
 markdown_extensions:

@@ -1,5 +1,8 @@
 # Moving-mesh 3D rifts
 
+For a runnable example using the current package, follow the
+[3D viscoelastic rift tutorial](tutorials/rift3d.py).
+
 The elastic and viscoelastic drivers use the same [TensorQuadrature solver](api/momentum.md).
 Both move the mesh after each accepted load step and apply a first-order Jaumann
 rotation. The displacement and damage fields use Q1 hexahedra. In the elastic
