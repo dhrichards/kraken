@@ -4,6 +4,14 @@ from dolfinx import fem, default_scalar_type
 import numpy as np
 
 def viscous_strain(q):
+    # The old plane-strain vector stores tensor shear. The 3D vector stores
+    # engineering shear in the work-conjugate order xx, yy, zz, yz, xz, xy.
+    if ufl.shape(q) == (6,):
+        return ufl.as_tensor([
+            [q[0], q[5]/2, q[4]/2],
+            [q[5]/2, q[1], q[3]/2],
+            [q[4]/2, q[3]/2, q[2]],
+        ])
     return ufl.as_tensor([
         [q[0], 0,             q[2]],
         [0,   -q[0] - q[1],   0],
@@ -11,6 +19,8 @@ def viscous_strain(q):
     ])
 
 def L(du):
+    if du.ufl_shape == (3,):
+        return ufl.grad(du)
     # Mesh coordinates: (x, z)
     # Tensor coordinates: (x, y, z)
     return ufl.as_tensor([

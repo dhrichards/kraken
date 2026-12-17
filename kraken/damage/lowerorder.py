@@ -80,6 +80,8 @@ class AT2(LowerOrder):
 class AT2Bounded(AT2):
 
 
+    keep_max_it = False
+
     def setup_weak_form(self):
         C3 = self.sim.params.C3
         l = self.sim.params.lstar
@@ -167,12 +169,7 @@ class AT2Bounded(AT2):
             self.solver.solve(None, self._bounded_x)
             self._bounded_x.copy(self.d.x.petsc_vec)
             self.d.x.scatter_forward()
-            reason = self.solver.getConvergedReason()
-            if reason <= 0:
-                raise RuntimeError(
-                    f"Lower-order bounded damage solve failed: SNES reason {reason}, "
-                    f"iterations {self.solver.getIterationNumber()}, "
-                    f"VI residual {self.solver.getFunctionNorm():.6e}")
+            self._check_bounded_result(slice(None), keep_max_it=self.keep_max_it)
         except Exception:
             self.d.x.array[:] = self.d_prev_it.x.array[:]
             self.d.x.scatter_forward()
@@ -202,6 +199,8 @@ class AT1(AT2Bounded):
     Free boundaries have zero normal damage gradient; prescribed damage
     values continue to come from the user's boundary callback.
     """
+
+    keep_max_it = True
 
     def setup_weak_form(self):
         C3, l = self.sim.params.C3, self.sim.params.lstar

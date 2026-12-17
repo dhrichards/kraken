@@ -11,6 +11,10 @@ import adios4dolfinx
 
 class Momentum:
     '''Base class for solving the momentum equation.'''
+    # Nonlinear momentum tolerances in the original 2D shelf solver.
+    force_tolerance = 1.e-10
+    force_rtol = 1.e-8
+
     def __init__(self, sim):
         self.sim = sim
         
@@ -223,7 +227,7 @@ class Momentum:
         self.solver = PETSc.SNES().create(MPI.COMM_WORLD)
 
 
-        self.solver.setTolerances(rtol=1.0e-8, max_it=15, atol=1e-10)
+        self.solver.setTolerances(rtol=self.force_rtol, max_it=15, atol=self.force_tolerance)
         self.solver.getKSP().setType("preonly")
         # self.solver.getKSP().setTolerances(rtol=1.0e-7)
         self.solver.getKSP().getPC().setType("lu")

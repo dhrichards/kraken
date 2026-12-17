@@ -15,6 +15,19 @@ Once this conda environment is set up, you can then install this from source:
 pip install .
 ```
 
-Installing Kraken with a C compiler builds the no-tension material routine used by
-`TensorMultirate`. For development in a local checkout, use
-`python -m pip install -e .` in the same environment that runs the simulation.
+The compiled `TensorQuadrature` solver uses two C extensions. Rebuild both
+in the same environment as DOLFINx after applying a source patch. The
+working tree also imports `adios4dolfinx`. The tests use `pytest`.
+
+```bash
+export PYTHONPATH="$PWD:${PYTHONPATH:-}"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+python3 setup.py build_ext --inplace --force
+python3 -c 'from kraken.momentum import _multirate_material, _elastic3d'
+python3 -m pytest -q tests
+mpirun -n 2 python3 -m pytest -q tests
+python3 scripts/check_quadrature.py
+```
+
+See the [quadrature solver guide](api/momentum.md) for the dimension,
+creep and linear solver options.

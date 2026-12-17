@@ -1,4 +1,6 @@
-"""Adaptive BDF2 stepping for a floating shelf with bounded fourth-order AT1 damage."""
+"""Adaptive BDF2 stepping for a floating shelf with bounded AT1 damage in 2D or 3D."""
+
+from __future__ import annotations
 
 from dataclasses import dataclass
 from warnings import warn
@@ -8,7 +10,8 @@ from mpi4py import MPI
 from petsc4py import PETSc
 
 from .damage.higherorder import AT1Bounded
-from .momentum.tensorquadrature_multirate import TensorMultirate
+from .damage.lowerorder import AT1
+from .momentum.quadrature import TensorQuadrature
 
 
 @dataclass(frozen=True)
@@ -34,6 +37,7 @@ class _State:
     displacement: np.ndarray
     velocity: np.ndarray
     fluidity: np.ndarray
+    creep: np.ndarray | None
 
     @classmethod
     def read(cls, sim):
@@ -45,6 +49,7 @@ class _State:
             displacement=m.w_prev_time.x.array.copy(),
             velocity=m.velocity_prev_time.x.array.copy(),
             fluidity=m.fluidity_prev_it.x.array.copy(),
+            creep=None if m.plane else m.q.x.array.copy(),
         )
 
 
@@ -56,9 +61,9 @@ class MultirateStepper:
     """Time controller owned by a Simulation. Keep one previous accepted material state."""
 
     def __init__(self, sim, maximum, *, growth_iterations, max_retries):
-        if not isinstance(getattr(sim, "momentum", None), TensorMultirate) or not isinstance(
-                sim.damage, AT1Bounded):
-            raise TypeError("Set up TensorMultirate and higherorder.AT1Bounded first")
+        if not isinstance(getattr(sim, "momentum", None), TensorQuadrature) or not isinstance(
+                sim.damage, (AT1, AT1Bounded)):
+            raise TypeError("Set up TensorQuadrature and lowerorder.AT1 or higherorder.AT1Bounded first")
         self.sim = sim
         self._check_shelf()
         if not (np.isfinite(maximum) and maximum > 0.):
@@ -77,28 +82,9 @@ class MultirateStepper:
         self.next_step = min(initial_dtstar, maximum)
         self.previous = self.last_step = None
 
-        ncells = sim.msh.topology.index_map(2).size_local
-        self.cells = sim.msh.geometry.dofmap[:ncells]
-        if self.cells.shape[1] != 3:
-            raise ValueError("Multirate stepping requires affine triangular cells")
-        self.initial_det = self._det(sim.msh.geometry.x)
-        if not self.comm.allreduce(bool(np.all(np.isfinite(self.initial_det)
-                                               & (self.initial_det != 0.))), op=MPI.LAND):
-            raise ValueError("Degenerate initial mesh")
-
     def _check_shelf(self):
         if not self.sim.damage_on or self.sim.basal_friction:
             raise ValueError("Multirate stepping requires a floating shelf with active damage")
-
-    def _det(self, x):
-        vertices = x[self.cells, :2]
-        a, b = vertices[:, 1] - vertices[:, 0], vertices[:, 2] - vertices[:, 0]
-        return a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
-
-    def _valid_mesh(self, x):
-        ratio = self._det(x) / self.initial_det
-        valid = np.isfinite(x).all() and np.all(np.isfinite(ratio) & (ratio > 0.))
-        return self.comm.allreduce(bool(valid), op=MPI.LAND)
 
     def _log(self, message):
         if self.comm.rank == 0:
@@ -118,15 +104,20 @@ class MultirateStepper:
         extrap = dt / self.last_step
         offset = extrap * mesh_change
         trial_mesh = origin + offset
-        if not self._valid_mesh(trial_mesh):
+        if not m.valid_mesh(trial_mesh):
             raise _RetryStep("predicted mesh has an inverted, degenerate or non-finite cell")
 
         sim.msh.geometry.x[:] = trial_mesh
         m._update_cell_areas()
-        m.geometry_offset.x.array[:] = offset[:, :2].ravel()
+        m.geometry_offset.x.array.reshape(-1, m.dim)[m.geometry_to_v] = offset[:, :m.dim]
         strain_change = start.strain - old.strain
         m.rotation_offset.x.array[:] = extrap * strain_change
         m.ε_e_prev_time.x.array[:] = start.strain + beta * strain_change
+        if not m.plane:
+            # Accumulated viscous strain is also a rotating material history.
+            creep_change = start.creep - old.creep
+            m.q.x.array[:] = start.creep + beta * creep_change
+            m.q_offset.x.array[:] = extrap * creep_change
         m.w_prev_time.x.array[:] = start.displacement + beta * (
             start.displacement - old.displacement)
         velocity_change = start.velocity - old.velocity
@@ -136,8 +127,10 @@ class MultirateStepper:
         m.fluidity_prev_it.x.array[:] = np.maximum(
             0., start.fluidity + r * (start.fluidity - old.fluidity))
         m.w.x.array[:] = dt * (start.velocity + r * velocity_change)
+        if m.total:
+            m.w.x.array[:] += m.w_prev_time.x.array
         d.w.x.array[:] = start.damage + r * (start.damage - old.damage)
-        idx = d.d_to_W
+        idx = getattr(d, 'd_to_W', slice(None))
         d.w.x.array[idx] = np.clip(d.w.x.array[idx], start.damage[idx], 1.)
         for work in (d.w_prev_it, d.w_prev_it2, d.w_prev_it3):
             work.x.array[:] = d.w.x.array
@@ -151,12 +144,12 @@ class MultirateStepper:
         flag, iterations = sim.fixed_point(implicit_creep=True)
         if flag == 2:
             raise _RetryStep(f"outer iteration limit reached ({iterations}), "
-                             f"last momentum SNES reason={m.solver.getConvergedReason()}")
+                             f"last momentum {m.solver_kind.upper()} reason={m.solver.getConvergedReason()}")
         if flag not in (1, 4):
             raise _RetryStep(f"coupled solve returned flag={flag} after {iterations} outer iterations")
 
         sim._commit_timestep(mesh_origin=origin)
-        if not self._valid_mesh(sim.msh.geometry.x):
+        if not m.valid_mesh(sim.msh.geometry.x):
             raise _RetryStep("updated mesh has an inverted, degenerate or non-finite cell")
         fields = (sim.damage.w, m.ε_e_prev_time, m.w_prev_time,
                   m.velocity_prev_time, m.fluidity_prev_it)
@@ -185,7 +178,7 @@ class MultirateStepper:
                     for component in (m, sim.damage):
                         component.solver.destroy()
                         component.setup_solver()
-                elif not isinstance(exc, _RetryStep):
+                elif not isinstance(exc, (_RetryStep, FloatingPointError)):
                     raise
                 retry = h / 5.
                 if attempts > self.max_retries or retry == 0.:
@@ -196,6 +189,8 @@ class MultirateStepper:
 
         m.geometry_offset.x.array.fill(0.)
         m.rotation_offset.x.array.fill(0.)
+        if not m.plane:
+            m.q_offset.x.array.fill(0.)
         m.creep_newton_weight.value = creep_weight
         self.previous, self.last_step = start, h
         sim.params.dt.value = h * sim.params.τ_float

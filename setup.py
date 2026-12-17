@@ -7,8 +7,16 @@ setup(
     version="0.1.0",
     ext_modules=[
         Extension(
+            "kraken.momentum._elastic3d",
+            ["kraken/momentum/_elastic3d.c"],
+            depends=["kraken/momentum/_principal.h"],
+            libraries=["m"] if os.name == "posix" else [],
+            optional=True,
+        ),
+        Extension(
             "kraken.momentum._multirate_material",
             ["kraken/momentum/_multirate_material.c"],
+            depends=["kraken/momentum/_principal.h"],
             libraries=["m"] if os.name == "posix" else [],
             optional=True,
         ),

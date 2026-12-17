@@ -31,7 +31,7 @@ class Simulation:
         self.basal_friction = False
 
 
-        b_facets = mesh.locate_entities_boundary(self.msh, self.msh.topology.dim-1, lambda x: np.isclose(x[1], 0.0))
+        b_facets = mesh.locate_entities_boundary(self.msh, self.msh.topology.dim-1, lambda x: np.isclose(x[self.msh.geometry.dim-1], 0.0))
         mesh_tags = mesh.meshtags(self.msh, self.msh.topology.dim - 1, b_facets, 1)
         ds = ufl.Measure("ds", domain=self.msh, subdomain_data=mesh_tags)
         self.ds_bottom = ds(1)
@@ -191,7 +191,24 @@ class Simulation:
         self.damage.read_checkpoint(filename, t)
 
         
-    def fixed_point(self, save=False, stop_bottom=False, *, implicit_creep=False):
+    def damage_normalization(self):
+        """L2 norm of one on the current shelf geometry."""
+        one = fem.Function(self.damage.D)
+        one.x.array[:] = 1.0
+        local = fem.assemble_scalar(fem.form(ufl.inner(one, one) * ufl.dx))
+        return np.sqrt(self.msh.comm.allreduce(local, op=MPI.SUM))
+
+    def damage_increment(self, normalization):
+        delta = self.damage.d - self.damage.d_prev_it
+        local = fem.assemble_scalar(fem.form(ufl.inner(delta, delta) * self.dx))
+        return np.sqrt(self.msh.comm.allreduce(local, op=MPI.SUM)) / normalization
+
+    def damage_converged(self, iteration, error, previous):
+        """Same two consecutive, non-increasing errors as the 2D driver."""
+        return (iteration >= self.min_its and error < self.tol
+                and error <= previous and previous < self.tol)
+
+    def fixed_point(self, save=False, stop_bottom=False, *, implicit_creep=None):
             '''Logic for performing fixed point iteration between
             the momentum and damage solvers.
             Returns a tuple of (flag, nits) where flag indicates the convergence status and nits is the number of iterations performed.
@@ -207,12 +224,7 @@ class Simulation:
             
             '''
 
-            one = fem.Function(self.damage.D)
-            one.x.array[:] = 1.0
-            area = fem.assemble_scalar(fem.form(ufl.inner(one,one)*ufl.dx))
-
-            area = np.sqrt(MPI.COMM_WORLD.allreduce(area, op=MPI.SUM))
-
+            area = self.damage_normalization()
             error_prev = 100
             stalled_passes = 0
             solver_kind = getattr(self.momentum, "solver_kind", "snes")
@@ -225,6 +237,8 @@ class Simulation:
                 ))
                 L2_previous = np.sqrt(self.msh.comm.allreduce(L2_rank, op=MPI.SUM))
 
+            if implicit_creep is None:
+                implicit_creep = getattr(self.momentum, "default_implicit_creep", False)
             self.momentum.creep_newton_weight.value = float(implicit_creep)
              
             i = 0
@@ -287,14 +301,7 @@ class Simulation:
                 L2_bottom_rank = fem.assemble_scalar(fem.form(L2_bottom_))
                 L2_bottom = np.sqrt(MPI.COMM_WORLD.allreduce(L2_bottom_rank, op=MPI.SUM))
 
-                delta_d = self.damage.d - self.damage.d_prev_it
-
-                error_rank = fem.assemble_scalar(
-                    fem.form(ufl.inner(delta_d, delta_d) * self.dx)
-                )
-                error_L2 = np.sqrt(
-                    self.msh.comm.allreduce(error_rank, op=MPI.SUM)
-                ) / area
+                error_L2 = self.damage_increment(area)
                 momentum_reason = self.momentum.solver.getConvergedReason()
                 momentum_its = self.momentum.solver.getIterationNumber()
                 if MPI.COMM_WORLD.rank == 0:
@@ -331,19 +338,11 @@ class Simulation:
 
                 i += 1
     
-                converged = (
-                    i >= self.min_its
-                    and momentum_reason > 0
-                    and error_L2 < self.tol
-                    and error_L2 <= error_prev
-                    and error_prev < self.tol
-                )
-
-
-                # A single linear mechanics correction needs its own nonlinear
-                # residual check; existing momentum solvers keep their behaviour.
-                # if converged and hasattr(self.momentum, "mechanics_converged"):
-                    # converged = self.momentum.mechanics_converged()
+                converged = momentum_reason > 0 and self.damage_converged(i, error_L2, error_prev)
+                # In the one-correction driver, KSP only reports on the
+                # linear solve. Check the nonlinear force at the updated pair.
+                if converged and solver_kind == "ksp" and hasattr(self.momentum, "finish_stagger"):
+                    converged = self.momentum.finish_stagger()
 
                 if converged:
                     if L2_bottom > 0.05:
@@ -429,6 +428,9 @@ class Simulation:
 
         for constant, saved in state["constants"]:
             constant.value = saved
+
+        if hasattr(self.momentum, 'restore_geometry'):
+            self.momentum.restore_geometry()
 
         # The restored coefficients invalidate any constitutive cache.
         for owner in (self.momentum, self.damage):

@@ -6,83 +6,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Principal strains are in ascending order. These are exactly the four
-   branch tests in Kraken's no-tension stress. */
-static int branch(const double elastic[3], double nu) {
-    if (elastic[0] > 0)
-        return 0;
-    if (elastic[1] + nu * elastic[0] > 0)
-        return 1;
-    if ((1 - nu) * elastic[2] + nu * (elastic[0] + elastic[1]) > 0)
-        return 2;
-    return 3;
-}
+#include "_principal.h"
 
-/* Each intermediate branch is an isotropic stiffness plus a rank-one
-   correction. The deviatoric flow preserves mean strain. */
-static void principal(const double trial[3], double elastic[3], int branch_index,
-                      double creep_time, double degradation, double nu) {
-    double isotropic_factor = branch_index < 2 ? degradation : 1.0,
-           relaxation = 1. / (1. + 2. * creep_time * isotropic_factor);
-    double mean = (trial[0] + trial[1] + trial[2]) / 3.;
-    for (int j = 0; j < 3; j++)
-        elastic[j] = mean + relaxation * (trial[j] - mean);
-    if (branch_index == 0 || branch_index == 3)
-        return;
-    double v[3], coefficient;
-    if (branch_index == 1) {
-        v[0] = 1.;
-        v[1] = v[2] = 0.;
-        coefficient = (1. - degradation) * 2. * (1. + nu);
-    } else {
-        v[0] = v[1] = nu;
-        v[2] = 1. - nu;
-        coefficient = -(1. - degradation) * 2. * (1. + nu) / ((1. - 2. * nu) * (1. - nu * nu));
-    }
-    double direction_mean = (v[0] + v[1] + v[2]) / 3.;
-    double dot = 0., norm = 0.;
-    for (int j = 0; j < 3; j++) {
-        dot += v[j] * elastic[j];
-        norm += (v[j] - direction_mean) * (v[j] - direction_mean);
-    }
-    double factor = creep_time * relaxation * coefficient * dot /
-                    (1. + creep_time * relaxation * coefficient * norm);
-    for (int j = 0; j < 3; j++)
-        elastic[j] -= factor * (v[j] - direction_mean);
-}
-
-static void stress_branch(const double elastic[3], int branch_index, double degradation,
-                          double nu, double stress[3]) {
-    double isotropic_factor = branch_index < 2 ? degradation : 1.,
-           trace = elastic[0] + elastic[1] + elastic[2], lam = 2. * nu / (1. - 2. * nu);
-    for (int j = 0; j < 3; j++)
-        stress[j] = isotropic_factor * (lam * trace + 2. * elastic[j]);
-    if (branch_index == 1)
-        stress[0] += (1. - degradation) * 2. * (1. + nu) * elastic[0];
-    if (branch_index == 2) {
-        double coefficient = -(1. - degradation) * 2. * (1. + nu) /
-                             ((1. - 2. * nu) * (1. - nu * nu)) *
-                             (nu * (elastic[0] + elastic[1]) + (1. - nu) * elastic[2]);
-        stress[0] += nu * coefficient;
-        stress[1] += nu * coefficient;
-        stress[2] += (1. - nu) * coefficient;
-    }
-}
-static int response(const double trial[3], double creep_time, double degradation, double nu,
-                    int *branch_index, double elastic[3], double stress[3]) {
-    *branch_index = branch(trial, nu);
-    for (int j = -1; j < 4; j++) {
-        if (j >= 0)
-            *branch_index = j;
-        principal(trial, elastic, *branch_index, creep_time, degradation, nu);
-        if (branch(elastic, nu) == *branch_index)
-            break;
-    }
-    if (branch(elastic, nu) != *branch_index)
-        return 1;
-    stress_branch(elastic, *branch_index, degradation, nu, stress);
-    return 0;
-}
 static void map_tensor(const double stress[3], int low_index, int high_index, double axis_diff,
                        double axis_shear, double res[3]) {
     double sm = .5 * (stress[high_index] + stress[low_index]),
@@ -94,12 +19,12 @@ static void map_tensor(const double stress[3], int low_index, int high_index, do
 /* Return stress and the consistent in-plane tangent for strains (xx,zz,2*xz).
    A scalar solve also covers fully implicit cubic Glen creep. */
 static int material(const double *in, double *out, double dt, double nu, double theta,
-                    char *failure, size_t failure_size) {
+                    int tangent_required, char *failure, size_t failure_size) {
     double xx = in[0], yy = in[1], zz = in[2], shear = in[3], degradation = in[4],
-           shift = in[5], frozen_time = dt * (1. - theta) * in[6];
+           shift = in[5];
     double mean = .5 * (xx + zz), diff = .5 * (xx - zz), radius = hypot(diff, shear);
     double low = mean - radius + shift, high = mean + radius + shift, mid = yy + shift;
-    double trial[3], elastic[3], stress[3], deviator[3], tangent_deviator[3];
+    double trial[3];
     int low_index, high_index;
     if (mid < low) {
         trial[0] = mid;
@@ -120,53 +45,14 @@ static int material(const double *in, double *out, double dt, double nu, double 
         low_index = 0;
         high_index = 2;
     }
-    double creep_time = frozen_time, tangent_invariant = 0., stress_invariant = 0.;
-    int branch_index = 0, final_evaluation = 0;
-    const int max_iterations = 80;
-    const double creep_tolerance = 1.e-7;
-    /* In implicit cubic creep, solve for a = dt*[ (1-theta)*f0 + theta*|S|^2/2 ].
-       Differentiating this scalar root supplies the rank-one tangent correction. */
-    for (int iteration = 0; ; iteration++) {
-        if (response(trial, creep_time, degradation, nu, &branch_index, elastic, stress)) {
-            snprintf(failure, failure_size, "no consistent no-tension branch");
-            return 1;
-        }
-        double sm = (stress[0] + stress[1] + stress[2]) / 3.;
-        stress_invariant = 0.;
-        for (int j = 0; j < 3; j++) {
-            deviator[j] = stress[j] - sm;
-            stress_invariant += .5 * deviator[j] * deviator[j];
-        }
-        if (theta == 0.)
-            break;
-        double delta_elastic[3];
-        principal(deviator, delta_elastic, branch_index, creep_time, degradation, nu);
-        stress_branch(delta_elastic, branch_index, degradation, nu, tangent_deviator);
-        tangent_invariant = 0.;
-        for (int j = 0; j < 3; j++)
-            tangent_invariant += deviator[j] * tangent_deviator[j];
-        /* Use the corrected creep time for both the stress and its tangent. */
-        if (final_evaluation)
-            break;
-        double delta = (frozen_time + dt * theta * stress_invariant - creep_time) /
-                       (1. + dt * theta * tangent_invariant);
-        double tolerance = creep_tolerance * (1. + creep_time);
-        if (!isfinite(delta) || !isfinite(creep_time + delta)) {
-            snprintf(failure, failure_size, "non-finite implicit Glen creep update at iteration %d",
-                     iteration + 1);
-            return 1;
-        }
-        if (delta == 0.)
-            break;
-        final_evaluation = fabs(delta) < tolerance;
-        if (!final_evaluation && iteration + 1 == max_iterations) {
-            snprintf(failure, failure_size,
-                     "implicit Glen creep reached %d iterations (|correction|=%.6e, tolerance=%.6e)",
-                     max_iterations, fabs(delta), tolerance);
-            return 1;
-        }
-        creep_time = fmax(frozen_time, creep_time + delta);
+    KrakenReturn r;
+    if (!creep_return(trial, dt, nu, degradation, theta, in[6], tangent_required, &r)) {
+        snprintf(failure, failure_size, "invalid or unconverged principal creep solve");
+        return 1;
     }
+    const double *elastic = r.elastic, *stress = r.stress, *tangent_deviator = r.v;
+    const double creep_time = r.a;
+    const int branch_index = r.branch_index;
     double axis_diff = radius > 1.e-14 ? diff / radius : 1.,
            axis_shear = radius > 1.e-14 ? shear / radius : 0.;
     double q[3];
@@ -177,7 +63,7 @@ static int material(const double *in, double *out, double dt, double nu, double 
     double pressure = (2. + 6. * nu / (1. - 2. * nu)) * shift;
     out[3] -= pressure;
     out[4] -= pressure;
-    for (int column = 0; column < 3; column++) {
+    for (int column = 0; tangent_required && column < 3; column++) {
         double dm = column < 2 ? .5 : 0.,
                dd = column == 0 ? .5 : (column == 1 ? -.5 : 0.),
                ds = column == 2 ? .5 : 0.;
@@ -187,11 +73,11 @@ static int material(const double *in, double *out, double dt, double nu, double 
         delta_trial[high_index] = dm + dr;
         principal(delta_trial, delta_elastic, branch_index, creep_time, degradation, nu);
         stress_branch(delta_elastic, branch_index, degradation, nu, delta_stress);
-        if (theta != 0.) {
+        if (r.factor != 0.) {
             double qd = 0.;
             for (int j = 0; j < 3; j++)
                 qd += tangent_deviator[j] * delta_trial[j];
-            qd *= dt * theta / (1. + dt * theta * tangent_invariant);
+            qd *= r.factor;
             for (int j = 0; j < 3; j++)
                 delta_stress[j] -= tangent_deviator[j] * qd;
         }
@@ -214,7 +100,7 @@ static int material(const double *in, double *out, double dt, double nu, double 
         for (int j = 0; j < 3; j++)
             out[6 + 3 * j + column] = value[j];
     }
-    for (int j = 0; j < 15; j++) {
+    for (int j = 0; j < (tangent_required ? 15 : 6); j++) {
         if (!isfinite(out[j])) {
             snprintf(failure, failure_size, "non-finite %s",
                      j < 3 ? "viscous strain increment" : (j < 6 ? "stress" : "tangent"));
@@ -237,7 +123,8 @@ static PyObject *run_update(PyObject *args, int report_failure) {
     Py_buffer trial, result;
     double dt, nu, theta;
     PyObject *input, *output;
-    if (!PyArg_ParseTuple(args, "OOddd:update", &input, &output, &dt, &nu, &theta))
+    int tangent = 1;
+    if (!PyArg_ParseTuple(args, "OOddd|p:update", &input, &output, &dt, &nu, &theta, &tangent))
         return NULL;
     int flags = PyBUF_C_CONTIGUOUS | PyBUF_FORMAT;
     if (PyObject_GetBuffer(input, &trial, flags) < 0)
@@ -259,7 +146,7 @@ static PyObject *run_update(PyObject *args, int report_failure) {
         char failure[192];
         Py_BEGIN_ALLOW_THREADS
         for (Py_ssize_t i = 0; i < trial.shape[0]; ++i) {
-            if (material(src + 7*i, dst + 15*i, dt, nu, theta, failure, sizeof(failure))) {
+            if (material(src + 7*i, dst + 15*i, dt, nu, theta, tangent, failure, sizeof(failure))) {
                 failed_row = i;
                 break;
             }

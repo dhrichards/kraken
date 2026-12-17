@@ -7,6 +7,7 @@ from mpi4py import MPI
 import ufl
 import basix.ufl as bufl
 import adios4dolfinx
+import numpy as np
 
 class Damage:
     '''Base class for damage models.'''
@@ -29,6 +30,36 @@ class Damage:
         self.Hprev = fem.Function(self.H_space, name="history")
         self.Hupdated = fem.Function(self.H_space, name="updated history")
 
+
+    def _check_bounded_result(self, damage_indices, *, keep_max_it):
+        """Use the calving solver's VI policy for scalar and mixed AT1."""
+        reason = self.solver.getConvergedReason()
+        if reason > 0:
+            return
+        residual = self.solver.getFunctionNorm()
+        message = (
+            f"Bounded damage solve: SNES reason {reason}, "
+            f"iterations {self.solver.getIterationNumber()}, VI residual {residual:.6e}"
+        )
+        if not keep_max_it or reason != PETSc.SNES.ConvergedReason.DIVERGED_MAX_IT:
+            raise RuntimeError(message)
+        # An exhausted VI can supply the next outer iterate only when the
+        # residual and the entire field are finite and damage obeys its bounds.
+        comm = self.sim.msh.comm
+        finite = np.isfinite(residual) and np.isfinite(self.w.x.array).all()
+        if not comm.allreduce(bool(finite), op=MPI.LAND):
+            raise RuntimeError(message + "; non-finite iterate or residual")
+        d = self.w.x.array[damage_indices]
+        lower = self.lower_bound.x.array[damage_indices]
+        upper = self.upper_bound.x.array[damage_indices]
+        local = np.max(np.maximum(lower - d, d - upper), initial=0.)
+        violation = comm.allreduce(float(local), op=MPI.MAX)
+        if violation > 1.e-9:
+            raise RuntimeError(message + f"; bound violation {violation:.6e}")
+        if comm.rank == 0:
+            print("WARNING: " + message +
+                  "; continuing with the last bounded iterate (not converged).",
+                  flush=True)
 
     def setup(self):
         self.setup_weak_form()

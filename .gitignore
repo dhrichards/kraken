@@ -7,3 +7,6 @@ __pycache__/
 *.err
 /kraken/momentum/_multirate_material*.so
 /kraken/momentum/_multirate_material*.pyd
+
+/kraken/momentum/_elastic3d*.so
+/kraken/momentum/_elastic3d*.pyd

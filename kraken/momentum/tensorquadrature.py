@@ -12,21 +12,16 @@ import basix
 from ufl.algorithms import expand_derivatives
 
 
-class Tensor(Momentum):
-    '''
-    Class for solving the momentum equation for a Maxwell viscoelastic material
+def rotate(e, spin, predicted=None):
+    """First-order Jaumann increment, using extrapolated strain in BDF2."""
+    a = e if predicted is None else predicted
+    return e + ufl.dot(spin, a) - ufl.dot(a, spin)
 
-    Time evolution is handled using a semi-Lagrangian approach, such that it solves for the change
-    in displacements at each timestep and the mesh is then moved. 
 
-    Solves globally for the displacement increment and locally for viscous strain
-    increments at quadrature points. Elastic strain includes the previous
-    timestep history and the incremental rotation correction.
+class QuadratureState(Momentum):
+    """Shared material history, displacement and loads for quadrature solvers."""
 
-    The viscosity can be non-newtonian, for some power law
-    '''
-
-    def __init__(self, sim):
+    def __init__(self, sim, *, components=3, total=False, jaumann=True, adaptive=False):
         super().__init__(sim)
 
         self.creep_newton_weight = fem.Constant(
@@ -38,7 +33,7 @@ class Tensor(Momentum):
         gdim = msh.geometry.dim
 
         # ---------------------------------------------------------------
-        # Global unknown: displacement increment only
+        # The standard unknown is a displacement increment.
         # ---------------------------------------------------------------
         self.u_el = bufl.element(
             "CG", cell, self.sim.order, shape=(gdim,)
@@ -57,11 +52,15 @@ class Tensor(Momentum):
         )
 
         # These are aliases, not copies or mixed-space splits.
-        self.du = self.w
         self.du_prev_it = self.w_prev_it
         self.u_prev_time = self.w_prev_time
 
-        self.u = self.u_prev_time + self.du
+        self.total = total
+        self.du = self.w - self.w_prev_time if total else self.w
+        self.u = self.w if total else self.u_prev_time + self.du
+        if total:
+            self.w.name = "total material displacement"
+        self.u_prev_it = self.w_prev_it
 
         # The BC function must now accept a vector space, not a mixed space.
         self.bc_e = self.sim.bc_funcs[0](self.W)
@@ -73,7 +72,7 @@ class Tensor(Momentum):
 
         self.q_el = bufl.quadrature_element(
             cell,
-            value_shape=(3,),
+            value_shape=(components,),
             scheme=self.sim.quad_scheme,
             degree=self.quad_degree,
         )
@@ -86,7 +85,7 @@ class Tensor(Momentum):
             self.Q, name="local viscous strain increment"
         )
 
-        # Snapshot for your staggered-iteration comparisons.
+        # Snapshot from the previous staggered iteration.
         self.dq_prev_it = fem.Function(
             self.Q, name="local viscous strain increment previous iteration"
         )
@@ -120,7 +119,7 @@ class Tensor(Momentum):
             )
 
         # ---------------------------------------------------------------
-        # Kinematics: existing scaling and 3D plane-strain embedding
+        # Both dimensions use 3D material tensors.
         # ---------------------------------------------------------------
         self.ε_v_dot = (
             mf.viscous_strain(self.dq) / self.sim.params.dtstar
@@ -130,13 +129,14 @@ class Tensor(Momentum):
             mf.viscous_strain(self.dq_prev_it) / self.sim.params.dtstar
         )
 
-        Omega = self.sim.params.ucstar * ufl.skew(mf.L(self.du))
-
+        self.spin = self.sim.params.ucstar * ufl.skew(mf.L(self.du)) if jaumann else ufl.zero((3, 3))
+        predicted = self.ε_e_prev_time
+        if adaptive:
+            self.rotation_offset = fem.Function(self.E)
+            predicted = predicted + self.rotation_offset
         self.ε_trial = (
-            self.ε_e_prev_time
+            rotate(self.ε_e_prev_time, self.spin, predicted)
             + ufl.sym(mf.L(self.du))
-            + ufl.dot(Omega, self.ε_e_prev_time)
-            - ufl.dot(self.ε_e_prev_time, Omega)
         )
 
         self.ε_e = (
@@ -192,19 +192,93 @@ class Tensor(Momentum):
         )
         self._mesh_displacement = fem.Function(self.V)
 
-    def _momentum_residual(self, internal_work, v):
+    def _momentum_residual(self, internal_work, v, *, wet=True, inertia=True):
         """Add the body, boundary and inertia terms to the supplied stress work."""
         p = self.sim.params
         n = ufl.FacetNormal(self.sim.msh)
         self.ρ = p.ρistar / self.area_ratio
         f = self.ρ * mf.body_force(self.sim.msh)
-        residual = (internal_work - ufl.inner(f, v)) * self.dx
+        residual = (internal_work - ufl.inner(f, v)) * self.dx if wet else internal_work * self.dx
         if self.sim.basal_friction:
             residual += self.pw * ufl.inner(n, v) * self.sim.marked_ds(2)
             residual += p.βstar * ufl.inner(self.du / p.dtstar, v) * self.sim.marked_ds(1)
-        else:
+        elif wet:
             residual += self.pw * ufl.inner(n, v) * ufl.ds
-        return residual + p.C_inertia * self.ρ * ufl.inner(self.acceleration, v) * self.dx
+        if inertia:
+            residual += p.C_inertia * self.ρ * ufl.inner(self.acceleration, v) * self.dx
+        return residual
+
+    def setup_solver(self):
+        # Retry setup must also discard workspace left by a callback exception.
+        if hasattr(self, "_snes_x"):
+            self._snes_x.destroy()
+        super().setup_solver()
+        # Callbacks write trial values into w; keep SNES's iterate separate.
+        self._snes_x = self.w.x.petsc_vec.duplicate()
+
+    def solve(self):
+        # Full-array copies preserve the synchronised source ghost values.
+        self.fluidity_used.x.array[:] = self.fluidity_prev_it.x.array
+        # Damage, fluidity or other coefficients may have changed since
+        # the previous momentum solve.
+        self.problem._constitutive_x = None
+
+        self.w.x.petsc_vec.copy(self._snes_x)
+        self.solver.solve(None, self._snes_x)
+        reason = self.solver.getConvergedReason()
+        if reason == -3:
+            raise RuntimeError(
+                f"Momentum solve failed: SNES reason {reason}"
+            )
+
+        # Copy the final SNES iterate back, including after a rejected trial,
+        # and ensure dq matches it; reuse dq if already current.
+        self.problem._update_state(self._snes_x)
+
+
+        self.w_prev_it.x.array[:] = self.w.x.array[:]
+        self.dq_prev_it.x.array[:] = self.dq.x.array[:]
+
+
+        self.fluidity_prev_it.interpolate(self._fluidity_expr)
+        self.fluidity_prev_it.x.scatter_forward()
+
+
+    def _update_cell_areas(self):
+        area_vec = fem.assemble_vector(self.cell_area_form)
+        area_vec.scatter_forward()
+        self.area = area_vec.array.copy()
+        self.area_ratio.x.array[:] = self.area / self.area_0
+
+    def write_checkpoint(self, filename, t=0):
+        super().write_checkpoint(filename, t)
+        adios4dolfinx.write_function(filename, self.ε_e_prev_time, name="epsiloneprevtime", time=t)
+        adios4dolfinx.write_function(filename, self.fluidity_prev_it, name="fluidityprevit", time=t)
+        adios4dolfinx.write_function(filename, self.dq, name="dq", time=t)
+        adios4dolfinx.write_function(filename, self.dq_prev_it, name="dqprevit", time=t)
+        adios4dolfinx.write_function(filename, self.w_prev_time, name="wprevtime", time=t)
+        adios4dolfinx.write_function(filename, self.velocity_prev_time, name="velocityprevtime", time=t)
+        adios4dolfinx.write_function(filename, self.fluidity_used, name="fluidityused", time=t)
+
+
+    def read_checkpoint(self, filename, t=0):
+        super().read_checkpoint(filename, t)
+        adios4dolfinx.read_function(filename, self.ε_e_prev_time, name="epsiloneprevtime", time=t)
+        adios4dolfinx.read_function(filename, self.fluidity_prev_it, name="fluidityprevit", time=t)
+        adios4dolfinx.read_function(filename, self.dq, name="dq", time=t)
+        adios4dolfinx.read_function(filename, self.dq_prev_it, name="dqprevit", time=t)
+        adios4dolfinx.read_function(filename, self.w_prev_time, name="wprevtime", time=t)
+        adios4dolfinx.read_function(filename, self.velocity_prev_time, name="velocityprevtime", time=t)
+        adios4dolfinx.read_function(filename, self.fluidity_used, name="fluidityused", time=t)
+
+
+class Tensor(QuadratureState):
+    """Reference plane-strain implementation with a UFL local Newton solve."""
+
+    def __init__(self, sim):
+        if sim.msh.geometry.dim != 2:
+            raise ValueError("Use kraken.momentum.TensorQuadrature for a 3D mesh")
+        super().__init__(sim)
 
     def setup_momentum(self):
         self._setup_history_expressions()
@@ -561,48 +635,6 @@ class Tensor(Momentum):
         self.dq.x.scatter_forward()
 
 
-    def setup_solver(self):
-        # Retry setup must also discard workspace left by a callback exception.
-        if hasattr(self, "_snes_x"):
-            self._snes_x.destroy()
-        super().setup_solver()
-        # Callbacks write trial values into w; keep SNES's iterate separate.
-        self._snes_x = self.w.x.petsc_vec.duplicate()
-
-    def solve(self):
-        # Full-array copies preserve the synchronised source ghost values.
-        self.fluidity_used.x.array[:] = self.fluidity_prev_it.x.array
-        # Damage, fluidity or other coefficients may have changed since
-        # the previous momentum solve.
-        self.problem._constitutive_x = None
-
-        self.w.x.petsc_vec.copy(self._snes_x)
-        self.solver.solve(None, self._snes_x)
-        reason = self.solver.getConvergedReason()
-        if reason == -3:
-            raise RuntimeError(
-                f"Momentum solve failed: SNES reason {reason}"
-            )
-
-        # Copy the final SNES iterate back, including after a rejected trial,
-        # and ensure dq matches it; reuse dq if already current.
-        self.problem._update_state(self._snes_x)
-
-
-        self.w_prev_it.x.array[:] = self.w.x.array[:]
-        self.dq_prev_it.x.array[:] = self.dq.x.array[:]
-
-
-        self.fluidity_prev_it.interpolate(self._fluidity_expr)
-        self.fluidity_prev_it.x.scatter_forward()
-
-
-    def _update_cell_areas(self):
-        area_vec = fem.assemble_vector(self.cell_area_form)
-        area_vec.scatter_forward()
-        self.area = area_vec.array.copy()
-        self.area_ratio.x.array[:] = self.area / self.area_0
-
     def timestep(self, move_mesh=True, *, mesh_origin=None):
 
         self.ε_e_updated.interpolate(self._elastic_strain_expr)
@@ -638,24 +670,3 @@ class Tensor(Momentum):
         ):
             # Zero owned and ghost entries together; no exchange is needed.
             function.x.array[:] = 0.0
-        
-    def write_checkpoint(self, filename, t=0):
-        super().write_checkpoint(filename, t)
-        adios4dolfinx.write_function(filename, self.ε_e_prev_time, name="epsiloneprevtime", time=t)
-        adios4dolfinx.write_function(filename, self.fluidity_prev_it, name="fluidityprevit", time=t)
-        adios4dolfinx.write_function(filename, self.dq, name="dq", time=t)
-        adios4dolfinx.write_function(filename, self.dq_prev_it, name="dqprevit", time=t)
-        adios4dolfinx.write_function(filename, self.w_prev_time, name="wprevtime", time=t)
-        adios4dolfinx.write_function(filename, self.velocity_prev_time, name="velocityprevtime", time=t)
-        adios4dolfinx.write_function(filename, self.fluidity_used, name="fluidityused", time=t)
-
-
-    def read_checkpoint(self, filename, t=0):
-        super().read_checkpoint(filename, t)
-        adios4dolfinx.read_function(filename, self.ε_e_prev_time, name="epsiloneprevtime", time=t)
-        adios4dolfinx.read_function(filename, self.fluidity_prev_it, name="fluidityprevit", time=t)
-        adios4dolfinx.read_function(filename, self.dq, name="dq", time=t)
-        adios4dolfinx.read_function(filename, self.dq_prev_it, name="dqprevit", time=t)
-        adios4dolfinx.read_function(filename, self.w_prev_time, name="wprevtime", time=t)
-        adios4dolfinx.read_function(filename, self.velocity_prev_time, name="velocityprevtime", time=t)
-        adios4dolfinx.read_function(filename, self.fluidity_used, name="fluidityused", time=t)
