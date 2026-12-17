@@ -1,5 +1,19 @@
 # Verification of the shared quadrature solver
 
+## Checks in the repository
+
+See the [installation guide](install.md#check-the-installation) for the
+serial and MPI test commands. These tests use small meshes. They do not
+run the 5 m regularisation-length iceberg and calving tutorials.
+
+| Question | Tests |
+| --- | --- |
+| Does the 2D compiled response match the reference, and do both dimensions support each solver combination and restart? | [Quadrature paths](https://github.com/dhrichards/kraken/blob/main/tests/test_quadrature.py) |
+| Do the two dimensions apply the same stopping rules, including −5 and −6? | [Convergence policy](https://github.com/dhrichards/kraken/blob/main/tests/test_convergence_policy.py) |
+| How are timestep growth, retries and BDF2 history handled? | [Adaptive stepping](https://github.com/dhrichards/kraken/blob/main/tests/test_multirate.py) |
+| Does the 3D material update recover the expected elastic and creep responses? | [Elasticity](https://github.com/dhrichards/kraken/blob/main/tests/test_elastic3d.py) and [Maxwell creep](https://github.com/dhrichards/kraken/blob/main/tests/test_maxwell3d.py) |
+| Can the distributed solver reproduce prescribed deformations and reject inverted cells? | [Elastic](https://github.com/dhrichards/kraken/blob/main/tests/test_elastic3d_patch.py), [viscoelastic](https://github.com/dhrichards/kraken/blob/main/tests/test_maxwell3d_patch.py) and [moving-mesh](https://github.com/dhrichards/kraken/blob/main/tests/test_updated3d_patch.py) patch tests |
+
 The tests used a real float64 DOLFINx 0.9 build with PETSc 3.22, MPI,
 MUMPS and GAMG. All 39 tests passed on one rank and on two ranks. The
 test suite includes the 2D UFL reference, all four no-tension branches,
@@ -11,14 +25,21 @@ The tests inject −5 and −6 exits into the momentum and bounded damage
 solvers in both dimensions. They cover the momentum stall counter,
 rejection of out-of-bounds or nonfinite damage, and rollback and retry at
 one fifth of the failed timestep. An independent simple-shear calculation
-checks the final Newton correction. In a separate direct comparison with
+checks the final Newton correction.
+
+## Archived benchmarks
+
+The following results come from separate comparison runs with the
+[archived drivers](https://github.com/dhrichards/kraken/blob/bbd74b1b2e684af66b36fa7b68e17536af12b205/docs/quadrature-checks.md).
+In a direct comparison with
 the original 2D C extension, all 15 outputs (three increments, three stress
 components, nine tangent entries) agreed bit for bit on 32,768 sampled
 points at both Δt* = 0.01 and 100.
 
 ## Matched 200 m shelf
 
-The comparison used one MPI rank and one thread per numerical library. The shelf is 240 m long and 200 m thick. The
+The comparison used one MPI rank and one thread per numerical library.
+The shelf is 240 m long and 200 m thick. The
 3D extrusion is 10 m wide. Both sections use 5 m cells, a 10 m length
 scale, 100 kPa nominal strength, degree-two quadrature, first-order
 displacement, second-order bounded AT1 and no seed. The initial stress is
@@ -62,7 +83,7 @@ P2 displacement, degree-four quadrature, mixed fourth-order bounded AT1,
 a 10 m length scale, 546.04 kPa √m toughness and initial damage 0.01.
 It exercises time integration with inactive damage.
 
-The updated rift test now uses the two-pass normalised L2 criterion and
+The rift comparison used the two-pass normalised L2 criterion and
 the 2D momentum tolerances. Relative to the earlier 3D driver the largest
 change of the d = 0.8 front was 6.78 × 10⁻⁶ m over the five states.
 

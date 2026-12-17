@@ -1,3 +1,5 @@
+"""Couple momentum and damage on a shared mesh and manage accepted timesteps."""
+
 from kraken import parameters, momentum, damage
 from dolfinx import fem, mesh
 import ufl
@@ -8,7 +10,14 @@ import kraken as kr
 from petsc4py import PETSc
 
 class Simulation:
-    '''Base class for the simulation. Contains the mesh, parameters, and solvers for momentum and damage.'''
+    """Own the DOLFINx mesh, parameters, solvers and time integration state.
+
+    Use coordinates scaled by the characteristic thickness. The initial
+    bottom measure selects exterior facets at zero vertical coordinate.
+    Set `order`, `quad_degree` and material parameters before `setup`.
+    The defaults are displacement degree two and quadrature degree four.
+    For 3D TensorQuadrature use Q1 hexahedra and degree-two quadrature.
+    """
     def __init__(self, msh):
         self.msh = msh
         self.params = parameters.Params(self.msh)
@@ -35,6 +44,7 @@ class Simulation:
 
     @property
     def dx(self):
+        """Cell measure with the simulation's quadrature degree and rule."""
         return ufl.Measure(
             "dx",
             domain=self.msh,
@@ -46,6 +56,11 @@ class Simulation:
 
 
     def use_basal_friction(self,bottom_boundary,ocean_boundaries):
+        """Mark the bed for linear drag and the ocean boundary for pressure.
+
+        Call before setup with disjoint facet markers. Prescribe a positive
+        time interval and use ordinary stepping with friction enabled.
+        """
         self.marked_ds = kr.boundaryconditions.marked_ds(self.msh,[bottom_boundary,ocean_boundaries])
         self.basal_friction = True
 
@@ -53,7 +68,16 @@ class Simulation:
     def setup(self,MomentumSolver=momentum.tensorquadrature.Tensor,
                     DamageSolver=damage.higherorder.AT2,
                     bc_funcs=[lambda V: [], lambda V: []]):
-        '''Setup the simulation with the given momentum and damage solvers, and boundary condition functions.'''
+        """Build new momentum and damage solvers and clear saved step history.
+
+        Pass solver classes or factories accepting this simulation. The default
+        pair is plane-strain TensorUFL and higherorder.AT2. For compiled moving
+        meshes, pass kraken.momentum.TensorQuadrature explicitly.
+
+        The two callbacks return lists of Dirichlet conditions for the momentum
+        space and the damage field, in that order. The mixed damage solver passes
+        its damage subspace. Initialise the stress or read a checkpoint afterwards.
+        """
 
 
         self._multirate = None
@@ -68,8 +92,12 @@ class Simulation:
         
 
     def interpolate_from_parent(self, parent, parent_cells, bcs):
-        '''Interpolate a state from a parent simulation (on a different mesh)
-        to a child simulation (on a subset of the parent mesh).'''
+        """Legacy transfer between a parent mesh and a submesh.
+
+        This path assumes a Ttop parameter and compatible solver-specific
+        interpolation methods. Current Params uses T. For a moving-mesh restart,
+        read the saved mesh and use `read_checkpoint`.
+        """
 
         self.tol = parent.tol
         self.min_its = parent.min_its
@@ -110,13 +138,17 @@ class Simulation:
 
     def enable_multirate(self, *, max_dtstar=512., growth_iterations=None, max_retries=30,
                          **legacy):
-        """Start adaptive stepping from the currently accepted shelf state.
+        """Enable adaptive stepping from the accepted floating-shelf state.
 
-        Set params.dt in seconds before calling. The first step uses backward
-        Euler, including after restart. Later steps use variable-step BDF2.
-        max_dtstar caps every proposal in units of tau. First-attempt convergence
-        within growth_iterations (default 3) doubles the next step. A failure
-        retries at one fifth of the trial size, up to max_retries times.
+        Requires TensorQuadrature, active lowerorder.AT1 or higherorder.AT1Bounded
+        and no basal friction. Set a positive `params.dt.value` in seconds first.
+        The first step uses backward Euler, including after a restart. Later steps
+        use variable-step BDF2 with implicit creep.
+
+        The cap `max_dtstar` is in units of `params.τ_float`. First-attempt
+        success within `growth_iterations` (default 3) doubles the next step up
+        to that cap. Otherwise it keeps the accepted size. Failure rolls back
+        and retries at one fifth of the proposed size up to `max_retries` times.
         """
         from .multirate import MultirateStepper
         from warnings import warn
@@ -141,17 +173,23 @@ class Simulation:
         )
 
     def advance_multirate(self):
-        """Solve and commit one physical step.
+        """Solve and commit one adaptive step, including mesh motion.
 
-        Returns dtstar, flag, iterations and attempts as attributes of the result.
-        Flag 4 means the bottom-damage criterion was met at the accepted endpoint.
+        Return a MultirateStep with the accepted interval, flag and iteration
+        counts. Add `step.dtstar * params.τ_float` seconds to the clock. Calling
+        `timestep` afterwards would commit again and clear the controller.
+        Exhausted retries restore the accepted state and raise RuntimeError.
         """
         if self._multirate is None:
             raise RuntimeError("Call enable_multirate() on the initialised or restored simulation")
         return self._multirate.step()
 
     def timestep(self):
-        """Commit a manually solved step and discard any adaptive history."""
+        """Commit a successful manual solve once and discard adaptive history.
+
+        Moving-mesh solvers advance material history and geometry. Static
+        elasticity records the adjustment on the original mesh.
+        """
         self._multirate = None
         self._commit_timestep()
 
@@ -165,7 +203,11 @@ class Simulation:
       
 
     def revert(self):
-        ''' Revert the simulation to the start of the timestep in the picard iteration loop'''
+        """Legacy solver reset that calls setup again with the default solvers.
+
+        Use `save_restart_state` and `restore_restart_state` for rollback on
+        the current mesh with the current solver configuration.
+        """
         self.damage.revert()
         self.momentum.revert()
 
@@ -173,6 +215,12 @@ class Simulation:
      
     
     def write_checkpoint(self, filename, t, append=True):
+        """Collectively write the current mesh and solver fields at time `t`.
+
+        Use `append=False` for the first state in a new ADIOS file. For restart,
+        write after committing the step. Keep the physical inputs, boundary
+        conditions and time schedule separately.
+        """
         if append:
             adios4dolfinx.write_mesh(filename, self.msh, time = t,
                                      mode = adios4dolfinx.adios2_helpers.adios2.Mode.Append)
@@ -183,6 +231,12 @@ class Simulation:
         self.damage.write_checkpoint(filename, t)
 
     def read_checkpoint(self, filename, t=0):
+        """Read fields on a simulation built on the checkpoint mesh at time `t`.
+
+        Load that mesh first with `adios4dolfinx.read_mesh`. Recreate the model
+        and its parameters before reading. Re-enable adaptive stepping afterwards
+        to restart with backward Euler.
+        """
         self._multirate = None
         self.momentum.read_checkpoint(filename, t)
         self.damage.read_checkpoint(filename, t)
@@ -196,22 +250,31 @@ class Simulation:
         return np.sqrt(self.msh.comm.allreduce(local, op=MPI.SUM))
 
     def damage_increment(self, normalization):
+        """Return the L2 change from the preceding iterate divided by the supplied norm."""
         delta = self.damage.d - self.damage.d_prev_it
         local = fem.assemble_scalar(fem.form(ufl.inner(delta, delta) * self.dx))
         return np.sqrt(self.msh.comm.allreduce(local, op=MPI.SUM)) / normalization
 
     def damage_converged(self, iteration, error, previous):
-        """Same two consecutive, non-increasing errors as the 2D driver."""
+        """Check the minimum count and two successive damage errors below tolerance.
+
+        The latest normalised L2 error must also be no larger than the previous one.
+        """
         return (iteration >= self.min_its and error < self.tol
                 and error <= previous and previous < self.tol)
 
     def fixed_point(self, save=False, stop_bottom=False, *, implicit_creep=None):
-            """Iterate momentum and damage, returning (flag, iterations).
+            """Attempt one coupled solve without committing the time step.
 
-            Flags 1 and 4 indicate convergence, with 4 marking bottom damage.
-            Flag 2 means the outer iteration limit was reached. With stop_bottom
-            enabled, flag 3 stops early when the bottom criterion is met.
-            Flag -1 indicates solver failure. Set save to write each iterate.
+            Return a flag and iteration count. Flags 1 and 4 mean convergence, with 4
+            indicating a bottom damage norm above 0.05. Flag 2 means the outer limit
+            was reached. With `stop_bottom=True`, flag 3 can precede convergence.
+            A solver failure may raise an exception or return flag −1.
+
+            For cubic creep, `implicit_creep=None` uses the solver default. The
+            compiled solver lags fluidity in 2D and updates it implicitly in 3D.
+            Set `save=True` to write per-iteration XDMF diagnostics under `outputs/`.
+            The iteration filenames repeat at the next step.
             """
 
             area = self.damage_normalization()
@@ -417,11 +480,16 @@ class Simulation:
         trial_step = 0.2,
         max_retries=30,
     ):
-        """Solve a physical timestep and return (flag, iterations) without committing.
+        """Attempt an ordinary step with retries and return the flag and iterations.
 
-        On solver exceptions or outer iteration exhaustion, restore the saved
-        state and multiply the trial timestep by trial_step before retrying.
-        If retries are exhausted, leave the final fields and timestep available.
+        RuntimeError, PETSc errors and flag 2 trigger rollback and a new trial
+        at `trial_step` times the previous interval while retries remain. Other
+        flags return directly. Exhaustion leaves the final trial available for
+        diagnosis and returns flag 2 or the pair `(-1, -1)` on exception.
+
+        Read `params.dt.value` for the interval in seconds. Call `timestep` once
+        on flag 1 or 4 to accept the step. Errors during that commit are outside
+        this retry loop.
         """
         self.save_restart_state()
         trial_dt = float(self.params.dt.value)

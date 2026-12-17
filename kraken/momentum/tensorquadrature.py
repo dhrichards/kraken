@@ -1,3 +1,9 @@
+"""Shared quadrature state and the plane-strain UFL reference solver.
+
+The compiled TensorQuadrature subclass lives in quadrature.py. Both
+solvers use the same displacement space and first-order Jaumann update.
+"""
+
 import adios4dolfinx
 from .base import Momentum
 from dolfinx import fem
@@ -13,13 +19,13 @@ from ufl.algorithms import expand_derivatives
 
 
 def rotate(e, spin, predicted=None):
-    """First-order Jaumann increment, using extrapolated strain in BDF2."""
+    """Add the first-order Jaumann rotation using the predicted strain when supplied."""
     a = e if predicted is None else predicted
     return e + ufl.dot(spin, a) - ufl.dot(a, spin)
 
 
 class QuadratureState(Momentum):
-    """Shared material history, displacement and loads for quadrature solvers."""
+    """Manage displacement, loads, quadrature fields and accepted material history."""
 
     def __init__(self, sim, *, components=3, total=False, jaumann=True, adaptive=False):
         super().__init__(sim)
@@ -62,7 +68,7 @@ class QuadratureState(Momentum):
             self.w.name = "total material displacement"
         self.u_prev_it = self.w_prev_it
 
-        # The BC function must now accept a vector space, not a mixed space.
+        # The callback receives the vector displacement space.
         self.bc_e = self.sim.bc_funcs[0](self.W)
 
         # ---------------------------------------------------------------
@@ -273,7 +279,12 @@ class QuadratureState(Momentum):
 
 
 class Tensor(QuadratureState):
-    """Reference plane-strain implementation with a UFL local Newton solve."""
+    """Plane-strain UFL reference solver, exported as `kraken.momentum.TensorUFL`.
+
+    The default `Simulation.setup()` selects this class. It uses the moving
+    mesh, an incremental displacement unknown and a local constitutive solve.
+    Use TensorQuadrature for the adaptive time controller or a 3D mesh.
+    """
 
     def __init__(self, sim):
         if sim.msh.geometry.dim != 2:

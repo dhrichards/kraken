@@ -1,3 +1,4 @@
+# Optional mesh prototyping and interactive work. See docs/install.md for the solver environment.
 gmsh
 ipython
 

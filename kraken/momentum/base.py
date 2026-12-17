@@ -1,3 +1,5 @@
+"""Shared loads, initial stresses and solvers for momentum balance."""
+
 from dolfinx import fem
 import dolfinx
 from mpi4py import MPI
@@ -10,7 +12,12 @@ from petsc4py import PETSc
 import adios4dolfinx
 
 class Momentum:
-    '''Base class for solving the momentum equation.'''
+    """Common geometry, stress split and solver setup for momentum models.
+
+    Subclasses choose the displacement space, strain update and history.
+    The cell measure ratio is current area or volume divided by its
+    reference value.
+    """
     # Nonlinear momentum tolerances in the original 2D shelf solver.
     force_tolerance = 1.e-10
     force_rtol = 1.e-8
@@ -43,6 +50,13 @@ class Momentum:
 
     def initial_infinite_shelf(self):
         # T and P_ice must use the stress scaling of cauchy_stress().
+        """Initialise elastic strain from a floating shelf of uniform thickness.
+
+        For a horizontal shelf with base at zero and surface at one, convert
+        the depth-dependent infinite-shelf stress to elastic strain at
+        quadrature points. Call after setup and before the first solve. This
+        sets a reference state without solving the finite-domain equilibrium.
+        """
         T = self.sim.params.δ*self.sim.params.ρistar/4
 
         x = ufl.SpatialCoordinate(self.sim.msh)
@@ -73,12 +87,12 @@ class Momentum:
 
 
     def initial_stokes(self, bc_func=None):
-        """Initialise a 3D elastic strain from an intact, frozen-mesh flow.
+        """Initialise elastic strain from a frozen-mesh 3D Stokes solve.
 
-        bc_func must accept the auxiliary mixed (du, p) space. Supply a
-        separate callback if the main solver uses a plain vector space.
-        The vertical pin below assumes it removes only a rigid translation;
-        it is not a substitute for vertical force balance.
+        This auxiliary problem uses quadratic displacement and linear pressure.
+        It takes its conditions from `sim.bc_funcs[0]` on that mixed space.
+        The optional `bc_func` argument is currently overwritten. Use a callback
+        that handles the mixed space and supplies adequate constraints.
         """
         u_el = bufl.element("CG", self.sim.msh.basix_cell(), 2, shape=(self.sim.msh.geometry.dim,))
         p_el = bufl.element("CG", self.sim.msh.basix_cell(), 1)
@@ -185,12 +199,18 @@ class Momentum:
 
     @property
     def pw(self):
+        """Exterior ocean pressure at the trial elevation in model units."""
         return mf.water_pressure(self.sim.msh, self.du, self.sim.params.ρwstar, self.sim.params.ucstar, self.sim.params.sea_level_star) + self.sim.params.patmstar
         # return mf.water_pressure_static(self.sim.msh, self.sim.params.ρwstar, self.sim.params.sea_level_star) + self.sim.params.patmstar
     
     @property
     def p_crack(self):
         # return mf.water_pressure(self.sim.msh, u, self.sim.params.ρmstar, self.sim.params.ucstar, level=self.sim.params.crack_level_star) + self.sim.params.patmstar
+        """Hydrostatic crack pressure on the assembly mesh in model units.
+
+        Uses the ocean density, prescribed crack water level and atmospheric
+        offset. The pressure law has no crack-connectivity test.
+        """
         switch = ufl.conditional(ufl.gt(self.sim.damage.d_prev_it,1e-3),1,0)
         return mf.water_pressure_static(self.sim.msh, self.sim.params.ρwstar,self.sim.params.crack_level_star) + self.sim.params.patmstar
         # return mf.modified_water_pressure(self.sim.msh,
@@ -201,9 +221,7 @@ class Momentum:
 
     @property
     def σ(self):
-        '''Calculate the stress tensor for a given strain tensor and displacement field
-        including the effect of water pressure inside cracks.
-        The stress is split into a positive and negative part, with the positive part being degraded by the damage variable.'''
+        """Return stress with the pressure-shifted positive part degraded by damage."""
         D = ufl.shape(self.ε_e)[0]
         I = ufl.Identity(D); ν = self.sim.params.ν
         
@@ -214,8 +232,7 @@ class Momentum:
 
     @property
     def ψplus(self):
-        '''Calculate the positive part of the free energy for a given strain tensor and displacement field,
-        including the effect of water pressure inside cracks.'''
+        """Return the pressure-shifted positive energy density in model units."""
         D = ufl.shape(self.ε_e)[0]
         I = ufl.Identity(D); ν = self.sim.params.ν
         return es.free_energy_plus_nt(self.ε_e + self.p_crack*I/(3*es.Koverμ(ν)), ν)

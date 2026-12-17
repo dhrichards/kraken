@@ -1,92 +1,74 @@
-# Moving-mesh 3D rifts
+# Moving 3D meshes
 
-For a runnable example using the current package, follow the
-[3D viscoelastic rift tutorial](tutorials/rift3d.py).
+The [3D rift tutorial](tutorials/rift3d.py) uses a floating
+80 × 55 × 20 m block with 5 m Q1 hexahedra. The prescribed transverse
+displacement is uniform along each long side. The initial 20 m rift
+extends through the full thickness. The loading schedule fixes the
+relative displacement of the sides. Measure local aperture from the
+relative displacement across the rift.
 
-The elastic and viscoelastic drivers use the same [TensorQuadrature solver](api/momentum.md).
-Both move the mesh after each accepted load step and apply a first-order Jaumann
-rotation. The displacement and damage fields use Q1 hexahedra. In the elastic
-driver every opening increment has zero duration, so the viscous strain increment
-vanishes. The viscoelastic driver uses physical time during the ramp and hold.
-
-## Archived experiment
-
-The [original commands](https://github.com/dhrichards/kraken/blob/bbd74b1b2e684af66b36fa7b68e17536af12b205/docs/rift3d.md) and the drivers described here
-are available at revision `bbd74b1`. The current package provides the solver
-independently of these experiments.
-
-The example uses a small 80 × 50 × 20 m shelf. For a graded grid see the
-[200 m thick shelf](rift200.md). By default the drivers use a 240 × 120 × 40 m
-box with 48 × 25 × 8 cells and a 60 m through-thickness starter. An odd transverse
-cell count centres the starter on a column of cells. The tip must fall on an
-x mesh plane. At zero tilt, the two long sides have prescribed displacements
-\(u_y = \pm \Delta(t)(1-X/L)/2\). The opening \(\Delta\) is in millimetres
-at the loaded end. The crack aperture evolves with the solution.
-
-- Both scripts default to bounded second-order AT1. Use `--fourth` for mixed
-  fourth-order AT1. Older viscoelastic commands with `--updated` alone still
-  select fourth order, and `--updated --second` retains second order.
-- `--wet` includes prestress, gravity and water pressure. With `--free-float`
-  the ocean restores heave and pitch. Dry runs use the mechanical loading alone.
-- For a timed run, `--A` sets the Glen rate factor in Pa⁻³ s⁻¹ (default
-  3.56 × 10⁻²⁵). Set `--ramp-mm 0` for stationary supports or `--hold-days 0`
-  to stop at the end of the ramp. The exponent is 3.
-- Use `--no-jaumann` to disable the spin correction for a diagnostic run.
-  Mesh motion remains active.
-
-## Convergence
-
-Both drivers share the [2D convergence criteria](api/momentum.md#convergence-and-retries)
-for the creep return, bounded AT1 and coupled stopping checks. Each driver stops if a prescribed
-load step fails to converge. Use `--tol` for the normalised L2 damage change
-(default 5e-6), `--ftol` for the absolute nonlinear force tolerance (default
-1e-10) and `--max-its` for the outer limit (default 300). The output keeps
-the maximum nodal change in `dd_inf` and records the stopping quantities in
-`dd_l2` and `force_limit`.
+![Rift damage before and after reloading](tutorials/images/rift.png)
 
 ## State update
 
-The unknown is cumulative displacement on material labels. At a trial iterate, the current displacement minus its accepted value gives the increment. In dimensional variables let
-\[
- L=\nabla_{x_n}(u_{n+1}-u_n),\qquad W=\tfrac12(L-L^T).
-\]
-The local backward Euler solve uses the predictor and return
-\[
- e_{\mathrm{tr}}= e_n+\operatorname{sym} L+W e_n-e_n W,
- \qquad e_{n+1}=e_{\mathrm{tr}}-\Delta q,\qquad
- \Delta q=A\Delta t\,\tfrac12(s:s)\,s.
-\]
-Here \(e\) is elastic strain and \(s\) is the deviator of the final degraded stress. This is the first-order Jaumann correction used in the plane-strain tensor solver. Viscous strain is also rotated as a diagnostic. The accepted elastic strain suffices for material history. Eight volume Gauss points per element store the local tensors. The global solution has no new nodal rheology variables.
+For the prescribed time grid, `TensorQuadrature` evaluates equilibrium
+on the last accepted configuration. With `total=True` the displacement
+increment is the difference between the trial and accepted total
+displacements at the same material points. In dimensional variables,
 
-During each step the momentum and damage forms are evaluated on the last accepted geometry. Exterior water pressure uses the trial elevation. Its normal is on the accepted geometry. Crack pressure uses the accepted Gauss point elevation, following the tensor formulation. Water level is prescribed at 0.9H. The initial zero-opening equilibrium uses a zero creep interval and also advances the mesh when accepted. The body force uses the initial ice mass per element divided by its current volume. Volume is integrated with the Q1 mapping. The prescribed side displacement stays attached to the initial material labels. Mesh coordinates are reconstructed from reference coordinates plus cumulative displacement after convergence. The implementation rejects nonpositive relative Jacobians at the eight Gauss points or the eight corners.
+$$
+L=\nabla_{x_n}(u_{n+1}-u_n),\qquad W=\tfrac12(L-L^\mathsf{T}).
+$$
 
-With fourth-order AT1, the mixed damage fields are continuous Q1 damage and auxiliary Laplacian. The auxiliary field is zero on the exterior and the damage VI bounds are the accepted damage and one. Crack driving energy is instantaneous. The comparison holds toughness and length fixed, so switching between AT1 formulations also changes nominal nucleation strength.
+The first-order Jaumann correction and implicit cubic creep update are
 
-The displacement correction uses CG with GAMG. The symmetric quasi-Newton matrix retains the material tangent and vertical hydrostatic stiffness. The lateral pressure and spin derivatives are omitted from that matrix. Every residual includes all terms. The pressure stiffness stabilises the weakly restrained vertical motion. The fourth-order damage solver uses reduced-space SNES with GMRES and block Jacobi. Every accepted step checks the free force residual, damage change and bounds. Reactions and work use the geometry on which equilibrium was solved. This driver uses a prescribed time grid with quasistatic backward Euler and has no adaptive multirate stepping, inertia, pressure connectivity model, remeshing or large-rotation integration.
+$$
+\begin{aligned}
+e_{\rm tr} &= e_n+\operatorname{sym}L+W e_n-e_n W,\\
+e_{n+1} &= e_{\rm tr}-\Delta q,\\
+\Delta q &= A\,\Delta t\,\tfrac12(s:s)\,s .
+\end{aligned}
+$$
 
-## Checkpoint, reconstruction and diagnostics
+Here $e$ is elastic strain and $s$ is the deviator of the final
+damage-dependent stress. The local update acts at eight Gauss points
+per hexahedron. The mechanical solve has only nodal displacement
+unknowns. The accumulated viscous strain is rotated and retained as
+a diagnostic. The example starts at zero duration to establish a wet
+elastic equilibrium, then uses 0.1 day intervals.
 
-The axes in the NPZ files are material coordinates in metres. The displacement array is cumulative in millimetres. Current coordinates can be reconstructed as follows.
+## Loads and mesh motion
 
-```python
-import numpy as np
-with np.load("visco/step003.npz") as s:
-    X = np.stack(np.meshgrid(s["x"], s["y"], s["z"], indexing="ij"), axis=-1)
-    x_current_m = X + 0.001 * s["u_mm"]
-```
+The ice density entering the body force scales inversely with each
+cell's volume change. Exterior water pressure uses the trial elevation
+and a normal from the assembly mesh. Crack pressure uses the assembly
+mesh elevation. The default flotation level for the tutorial is $0.9H$.
 
-Elastic snapshots save `elastic_gp` at each step. For timed runs use
-`--checkpoint-every N` to save both `elastic_gp` and `viscous_gp` every N steps
-and at the end. Both arrays use model units with engineering shears.
-`--cell-fields` adds volume-averaged stress, viscous strain and driving energy
-for visualisation. Use `--no-fields` to write only the configuration and CSV
-diagnostics and avoid gathering full fields on rank zero.
+At acceptance the solver updates the geometry and checks the signed
+Jacobian relative to the original cell at the Gauss points and corners.
+A sign reversal or non-finite value rejects the candidate. The mesh
+retains its connectivity. For the separate adaptive controller,
+[variable-step BDF2](api/base.md#adaptive-stepping-for-a-floating-shelf)
+uses an extrapolated trial geometry.
 
-Restart with `--restart-from path/to/stepNNN.npz`, the same mesh, physics and
-load history up to that step, and a fresh `--out` directory. The elastic
-`--loads` sequence must include the original loads and at least one further
-opening. A different MPI rank count is supported. Previous moving-mesh
-checkpoints remain usable. Earlier fixed-mesh snapshots lack the elastic
-history required to continue on a moving mesh.
+## Reading the results
 
-The NumPy check independently reconstructs the deformed gradients, the rotation and creep increments, the pressure-shifted principal response, the volume-weighted cell stresses, the damage drive and the viscous work. It requires a complete run starting at equilibrium with the default ice and water densities. The affine test checks noncommuting rotation, shear, relaxation, material transport, trial rejection, volume change and cell inversion detection on a distributed mesh.
+The XDMF series contains the deformed mesh in units of $H$, accumulated
+displacement in millimetres, nodal damage and the cell-averaged
+transverse viscous strain in microstrain. To reconstruct the original
+positions in metres from the tutorial output, subtract
+$10^{-3}u_{\rm mm}$ from $H x_{\rm mesh}$.
+
+The tutorial reports the furthest material node with $d\geq0.8$ at
+any depth. It can include isolated cracks ahead of the starter.
+For depth-dependent propagation, inspect the connected component of
+the starter and report a crossing at each depth. The starter already
+intersects the bottom, so flag 4 alone cannot indicate rift growth.
+
+## Archived experiments
+
+The [original rift commands and NPZ format](https://github.com/dhrichards/kraken/blob/bbd74b1b2e684af66b36fa7b68e17536af12b205/docs/rift3d.md)
+belong to revision `bbd74b1`. Those drivers used different dimensions,
+a tapered opening and their own checkpoint format. The
+[graded 200 m experiment](rift200.md) records the larger geometry and
+loading histories. For a current restart use [ADIOS checkpoints](api/plotting.md).

@@ -1,3 +1,5 @@
+"""Physical inputs and the scales that convert them to Kraken model units."""
+
 from dolfinx import fem, default_scalar_type
 import numpy as np
 import ufl
@@ -7,58 +9,17 @@ secperyr = 31556926
 
 
 class Params:
-    """
-    Container for physical and numerical parameters used by Kraken.
+    """Material constants and derived scales for one DOLFINx mesh.
 
-    This class stores dimensional material properties, dimensionless constants,
-    and numerical parameters as DOLFINx ``Constant`` objects, so that they can be updated during a simulation.
-    The class is created and then a value can be updated as e.g.:
-    params.T.value = -20
-    They can also be overloaded as functions of space using ufl.SpatialCoordinate
-    Dervied quanitites auto-update as properties
+    Set `sim.params.H.value` and `sim.params.l.value` in metres, `dt.value`
+    in seconds, `E.value` and `σt.value` in Pa and `Kic.value` in Pa √m.
+    Set the temperature `T` in degrees Celsius and the Glen factor `A0` in
+    Pa⁻ⁿ s⁻¹ separately. Changing temperature leaves the rate factor unchanged.
 
-    Inputs
-    ----------
-    msh : dolfinx.mesh.Mesh
-        Mesh on which the DOLFINx constants are defined.
-
-    Attributes
-    ----------
-    T : Ice temperature (degrees Celsius).
-
-    ρi : Ice density (kg m⁻³).
-
-    ρw : Ocean water density (kg m⁻³).
-
-    ρm : Density of melt water in crack (kg m⁻³).
-
-    g : Gravitational acceleration (m s⁻²).
-
-    E : Young's modulus (Pa).
-
-    ν : Poisson's ratio.
-
-    A0 : Glen flow law parameter.
-
-    n : Glen flow law exponent.
-
-    H : Characteristic length scale (m).
-
-    l : Phase-field regularisation length scale (m).
-
-    dt : Timestep (s).
-
-    patm: Atmoshpheric pressure (Pa)
-
-    ge_tol: Tolerance in degradation function 
-
-    crack_level_above_sea : Water level in crack above sea level (default 0)
-
-    viscosity_tol: tolerance in viscosity degradation η → (1-d)²η + viscosity_tol 
-
-    σt : Tensile strength (Pa).
-
-    Kic : Fracture toughness (Pa m¹ᐟ²).
+    The scalar inputs are DOLFINx constants. Set the reference density and
+    water level through the properties `ρc` and `sea_level` before building
+    forms. Properties ending in `_float` evaluate scalar values in Python.
+    Use the symbolic scales in UFL expressions.
     """
     def __init__(self,msh):
 
@@ -91,7 +52,7 @@ class Params:
 
     @property
     def sea_level(self):
-        ''' Sea level, can be overwritten for non-flotation'''
+        """Water surface elevation in metres from the base, defaulting to flotation."""
         if self._sea_level_override is None:
             return self.ρi / self.ρw * self.H
         else:
@@ -103,28 +64,28 @@ class Params:
 
     @property
     def ψcrit(self):
-        '''Critical energy threshold'''
+        """Dimensional AT2 threshold σt²/(2E) in J m⁻³."""
         return self.σt**2 / (2*self.E)
 
     @property
     def Gc(self):
-        '''Critical energy release rate'''
+        """Fracture energy Kic²(1 − ν²)/E in J m⁻²."""
         return self.Kic**2*(1-self.ν**2)/self.E
 
 
     @property
     def uc(self):
-        '''Characteristic displacement'''
+        """Displacement scale in metres, equal to H times the strain scale."""
         return self.ρc * self.g * self.H**2 / self.μ
 
     @property
     def ucstar(self):
-        '''Non-dimensional characteristic displacement'''
+        """Strain scale pc/μ, also the displacement scale divided by H."""
         return self.uc/self.H
     
     @property
     def ucstar_float(self):
-        '''Non-dimensional characteristic displacement as float'''
+        """Evaluate the scalar strain scale pc/μ for numerical boundary data."""
         μ = self.E.value / (2 * (1 + self.ν.value))
         return self.ρc.value * self.g.value * self.H.value / μ
     
@@ -140,12 +101,12 @@ class Params:
     
     @property
     def τ(self):
-        '''Characteristic time'''
+        """Material time scale 1/(A0 μ pcⁿ⁻¹) in seconds."""
         return self.A0**(-1) * self.ucstar**(1-self.n) * self.μ**(-self.n)
 
     @property
     def τ_float(self):
-        '''Characteristic time as float'''
+        """Evaluate the material time scale in seconds for the time integrator."""
         A0 = self.A0.value
         ucstar = self.ucstar_float
         μ = self.E.value / (2 * (1 + self.ν.value))
@@ -154,17 +115,18 @@ class Params:
     
     @property
     def ηc(self):
-        '''Characteristic non-linear viscosity'''
+        """Viscosity scale μτ in Pa s."""
         return self.τ*self.μ
     
 
     @property
     def dtstar(self):
-        '''Non-dimensional timestep'''
+        """Dimensionless timestep dt/τ."""
         return self.dt / self.τ
     
     @property
     def Hc(self):
+        """Energy density scale pc²/μ in J m⁻³."""
         return self.μ*(self.ucstar)**2
     
     @property
@@ -174,14 +136,17 @@ class Params:
 
     @property
     def C_inertia(self):
+        """Coefficient of acceleration in the scaled momentum equation."""
         return self.ρc * self.H**2 / (self.μ * self.τ**2)
     
     @property
     def pc(self):
+        """Stress scale ρc g H in Pa."""
         return self.μ * self.ucstar
     
     @property
     def ρc(self):
+        """Density scale in kg m⁻³. Defaults to the ice density."""
         if self._ρc_override == None:
             return self.ρi
         else:
@@ -193,6 +158,7 @@ class Params:
     
     @property
     def pwc(self):
+        """Pressure scale in Pa, equal to the stress scale."""
         return self.ρc * self.g * self.H
     
     @property
@@ -207,10 +173,12 @@ class Params:
 
     @property
     def ρmstar(self):
+        """Meltwater density relative to the reference density."""
         return self.ρm/self.ρc
     
     @property
     def δ(self):
+        """Relative density contrast 1 − ρi/ρw."""
         return 1-self.ρi/self.ρw
     
     
@@ -223,7 +191,7 @@ class Params:
 
     @property
     def lstar(self):
-        '''Non-dimensional regularisation length'''
+        """Regularisation length relative to thickness, ℓ/H."""
         return self.l/self.H
 
 
@@ -241,18 +209,19 @@ class Params:
 
     @property
     def C3(self):
-        """Non dimensional constant describing ratio between
-        elastic and fracture energies."""
+        """Dimensionless energy ratio μ uc²/(Gc H)."""
         return self.μ * self.uc**2 / (self.Gc * self.H)
     
 
 
     @property
     def βc(self):
+        """Basal drag scale pc τ/uc."""
         return self.pc*self.τ/self.uc
 
     @property
     def βstar(self):
+        """Linear basal drag coefficient divided by its scale."""
         return self.β/self.βc
 
     

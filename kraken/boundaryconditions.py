@@ -1,4 +1,4 @@
-'''Utilities for creating boundary conditions in Fenicsx'''
+"""Dirichlet conditions and tagged exterior measures for DOLFINx spaces."""
 
 import numpy as np
 from dolfinx import fem, mesh, default_scalar_type
@@ -6,7 +6,7 @@ import ufl
 
 
 def get_boundary_dofs(V,boundary):
-    '''Get the degrees of freedom on a given boundary of a function space V.'''
+    """Locate exterior facet degrees of freedom, paired with collapsed indices for subspaces."""
     msh = V.mesh
     fdim = msh.topology.dim - 1
     boundary_facets = mesh.locate_entities_boundary(msh, fdim, boundary)
@@ -49,13 +49,12 @@ def get_zero_vec(V,dtype=default_scalar_type):
 
 
 def get_bc(V,boundary,bc_val):
-    '''Get a boundary condition on a function space V, given a boundary and a value.'''
+    """Prescribe a constant value on exterior facets selected by the coordinate marker."""
     boundary_dofs_x = get_boundary_dofs(V,boundary)
     return fem.dirichletbc(get_vec(V,bc_val), boundary_dofs_x, V)
 
 def internal_bc_func(V,boundary_function,function):
-    '''Define an internal boundary condition on a function space V, given a boundary function (describing the boundary)
-    and a function to apply on that boundary.'''
+    """Constrain all degrees of freedom on selected cells using a compatible function."""
     msh = V.mesh
     msh.topology.create_connectivity(msh.topology.dim, msh.topology.dim)
     deactivate_cells = mesh.locate_entities(msh, msh.topology.dim, boundary_function)
@@ -64,13 +63,13 @@ def internal_bc_func(V,boundary_function,function):
 
 
 def internal_bc(V,boundary_function,val,topology_dim=None):
-    '''Define an internal boundary condition.
-     Inputs are:
-      V: function space V upon which the boundary condition is applied
-      boundary_function: a function that returns True for points on the boundary and False for points not on the boundary
-      val: the value to apply on the boundary
-      topology_dim: the topology dimension of the boundary (e.g. 0 for a point bc. default is None, which will use the
-        mesh dimension)'''
+    """Prescribe a value on entities selected by a coordinate marker.
+
+    The entity dimension defaults to the mesh dimension, constraining
+    all degrees of freedom on the selected cells. Pass `topology_dim=0`
+    for vertices. The value is interpolated into a compatible function
+    space, including for mixed subspaces and Bernstein coefficients.
+    """
     if topology_dim is None:
         topology_dim = V.mesh.topology.dim
 
@@ -97,15 +96,13 @@ def internal_bc(V,boundary_function,val,topology_dim=None):
 
 
 def get_zero_bc(V,boundary):
-    '''
-    Get a zero boundary condition on a function space V, given a boundary.
-    '''
+    """Fix a field or subspace to zero on the selected exterior facets."""
     boundary_dofs_x = get_boundary_dofs(V,boundary)
     return fem.dirichletbc(get_zero_vec(V), boundary_dofs_x, V)
 
 
 def get_bc_func(V,boundary,bc_expr):
-    '''Define a boundary condition on a function space V, given a boundary and a function expression.'''
+    """Interpolate the supplied expression once and constrain the selected exterior facets."""
     boundary_dofs_x = get_boundary_dofs(V,boundary)
     try : # Attempt to collapse the function space
         Vcollapse, _ = V.collapse()
@@ -117,7 +114,7 @@ def get_bc_func(V,boundary,bc_expr):
 
 
 def marked_ds(msh, boundaries):
-    '''Create a measure ds with subdomain data for the given boundaries.'''
+    """Return the exterior measure with facet tags numbered from one in list order."""
 
     facets = []
     values = []

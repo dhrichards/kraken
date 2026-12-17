@@ -16,7 +16,12 @@ from .momentum.quadrature import TensorQuadrature
 
 @dataclass(frozen=True)
 class MultirateStep:
-    """Elapsed time in units of tau, solve flag, accepted outer iterations and total trials."""
+    """Report one accepted adaptive step.
+
+    `dtstar` is the elapsed interval in units of the material timescale.
+    `flag` is 1 or 4. `iterations` counts outer iterations on the accepted
+    trial and `attempts` includes all rejected trials for this step.
+    """
 
     dtstar: float
     flag: int
@@ -58,7 +63,11 @@ class _RetryStep(Exception):
 
 
 class MultirateStepper:
-    """Time controller owned by a Simulation. Keep one previous accepted material state."""
+    """Retain one previous accepted state for adaptive BDF2.
+
+    Use `Simulation.enable_multirate` to initialise the controller. A fresh
+    controller always starts with a backward Euler step.
+    """
 
     def __init__(self, sim, maximum, *, growth_iterations, max_retries):
         if not isinstance(getattr(sim, "momentum", None), TensorQuadrature) or not isinstance(
@@ -158,6 +167,7 @@ class MultirateStepper:
         return flag, iterations
 
     def step(self):
+        """Try, roll back as needed and commit one interval with implicit creep."""
         self._check_shelf()
         sim, m = self.sim, self.sim.momentum
         start = _State.read(sim)

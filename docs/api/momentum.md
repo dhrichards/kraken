@@ -1,179 +1,126 @@
-# Quadrature momentum in 2D and 3D
-
-Use `kraken.momentum.TensorQuadrature` for the compiled moving-mesh Maxwell–Glen
-solver. The mesh selects plane strain or a full volume calculation.
-`sim.enable_multirate()` controls time integration separately.
+# Momentum
 
 ## Setting up a simulation
 
-The following example assumes a DOLFINx mesh and two boundary callbacks.
-The momentum callback receives the vector displacement space. Its default
-data are displacement increments in Kraken units. The damage callback receives
-the damage space. Set dimensions, material parameters and the quadrature
-rule before calling `setup`.
+For static elastic adjustment in a vertical section use
+`kraken.momentum.elastic.Elasticity`. For moving-mesh Maxwell–Glen
+viscoelasticity use `kraken.momentum.TensorQuadrature`. The compiled
+solver selects plane strain or full 3D from the mesh.
+
+Pass solver options with `functools.partial`. For example, to prescribe
+total opening in the [3D rift](../tutorials/rift3d.py), use the following
+factory as the first argument to `sim.setup`.
 
 ```python
 from functools import partial
-from kraken.base import Simulation
-from kraken.damage.lowerorder import AT1
 from kraken.momentum import TensorQuadrature
 
-sim = Simulation(mesh)
-sim.order, sim.quad_degree = 1, 2
-p = sim.params
-p.H.value, p.l.value = 200., 10.
-p.Kic.value = 546040.
-p.A0.value = 3.56e-25
-p.dt.value = 0.01 * p.τ_float
-model = partial(TensorQuadrature, wet=True, inertia=False,
-                nonlinear="staggered", linear="amg")
-sim.setup(model, AT1, [u_bc, d_bc])
-sim.momentum.initial_infinite_shelf()
-sim.enable_multirate(max_dtstar=100.)
-step = sim.advance_multirate()
+rift_solver = partial(TensorQuadrature, total=True, wet=True, inertia=False)
 ```
 
-The [200 m shelf comparison](../quadrature-checks.md) checks the plane-strain
-limit of a laterally confined 3D shelf with 5 m spacing and a 10 m
-regularisation length.
-
-| Setting | Plane strain | Full 3D |
+| `TensorQuadrature` setting | Plane strain | Full 3D |
 | --- | --- | --- |
-| Geometry | Linear triangles or bilinear quadrilaterals | Q1 hexahedra |
-| Displacement | Existing P2 triangles or first-order elements | Q1 with degree-two quadrature |
-| Kinematic components | x, z | x, y, z |
-| Tangent columns | xx, zz, 2xz | xx, yy, zz, 2yz, 2xz, 2xy |
-| Tangent per point, real float64 | 3 × 3, 72 bytes | 6 × 6, 288 bytes |
-| Default mechanics | SNES and MUMPS | Staggered correction and CG/GAMG |
+| Coordinates | $x,z$ | $x,y,z$ |
+| Geometry | Straight triangles or bilinear quadrilaterals | Trilinear hexahedra |
+| Displacement and quadrature | The shelf uses P2 triangles and degree six. P1 and Q1 are also supported. | Set `sim.order = 1` and `sim.quad_degree = 2` |
+| Tangent columns | $xx, zz, 2xz$ | $xx, yy, zz, 2yz, 2xz, 2xy$ |
+| Tangent per quadrature point | 3 × 3, 72 bytes | 6 × 6, 288 bytes |
+| Default mechanics | SNES with MUMPS | Staggered correction with CG and GAMG |
 | Default inertia | On | Off |
-| Default creep in ordinary fixed-point steps | Lagged | Implicit |
-| Creep in adaptive steps | Implicit | Implicit |
+| Default cubic creep in ordinary steps | Lagged fluidity | Implicit |
+| Adaptive creep | Implicit | Implicit |
 
-Both dimensions retain a full three-dimensional elastic strain, including
-the transverse normal component in plane strain. The 2D viscous increment
-stores xx, zz and tensor xz, with yy obtained by zero trace. The 3D
-increment uses engineering shear. Stresses use physical shear.
-The storage figures refer only to the finite element material tangent.
-Plane-strain scratch space holds at most 8,192 rows of 15 doubles per rank.
+Both paths require real double precision, $0<\nu<0.5$, a positive
+rate factor and $n=1$ or $3$. They keep the full elastic strain tensor.
+Only the material tangent has the storage cost shown above. The
+plane-strain path processes output in batches of up to 8,192 points per
+rank. See [tensor conventions](numerics.md) and the
+[200 m shelf comparison](../quadrature-checks.md).
 
-The principal no-tension branches, scalar creep solve and its tangent
-correction live in `kraken/momentum/_quadrature.c`. Both mappings use the
-same scalar Newton loop as the 2D calving code at `b26eb29`. It stops when
-`abs(delta_a) < 1e-7 * (1 + a)`, applies the correction and evaluates the
-stress and tangent at the corrected creep multiplier. A zero correction
-stops immediately. There are at most 80 corrections. The plane uses an analytic in-plane eigensystem
-and the volume uses a three-axis Jacobi eigensolver. Supported Glen
-exponents are 1 and 3. The native solvers require real double precision.
+## Loads and kinematics
 
-## Mechanics and time integration
+- `wet=True` includes gravity, hydrostatic ocean loading and crack pressure.
+  `wet=False` switches off those loads. Initialise a prestress explicitly
+  with `sim.momentum.initial_infinite_shelf()` if appropriate.
+- The unknown is a displacement increment by default. `total=True`
+  prescribes accumulated displacement on material points. See
+  [boundary conditions](boundaryconditions.md) for scaling.
+- `jaumann=True` applies a first-order rotation to the elastic strain.
+  Changing the rotation option leaves mesh motion enabled. See
+  [the moving-mesh update](../rift3d.md).
+- To equilibrate elastically before a timed run, set `inertia=False` and
+  `sim.params.dt.value = 0.0` with basal friction disabled. Solve with
+  `fixed_point()` and commit once on success. Set a positive timestep
+  before starting creep. `elastic.Elasticity` keeps the
+  initial mesh fixed throughout a static adjustment.
 
-- `linear="lu"` selects MUMPS. `linear="amg"` selects PETSc GAMG.
-- `nonlinear="snes"` uses the consistent Jacobian with spin and load
-  derivatives. Its iterative option uses GMRES.
-- `nonlinear="staggered"` takes one symmetric mechanics correction per
-  damage iteration. The tangent lags the spin and lateral pressure terms.
-  The residual retains both. The final nonlinear residual is checked against
-  the same absolute and relative tolerances as the 2D momentum SNES. Its
-  iterative option uses CG.
-- `wet=True` includes gravity, exterior hydrostatic pressure and pressure
-  in cracks. `wet=False` disables those loads for prescribed dry tests.
-  The mesh moves on acceptance. `jaumann=True` is the default in both
-  dimensions. Use `total=True` to prescribe cumulative material displacement.
-- A manually controlled step calls `sim.fixed_point(implicit_creep=True)`
-  and then `sim.timestep()` once on convergence (flag 1 or 4). Use
-  `implicit_creep=False` to lag the cubic fluidity in the outer iteration.
-  A zero-duration elastic solve requires no inertia or basal friction.
-- Adaptive stepping supports a floating shelf with active bounded AT1
-  damage, either scalar `lowerorder.AT1` or mixed `higherorder.AT1Bounded`.
-  During BDF2 the increment BC belongs to the effective solve interval.
-  For prescribed openings on material labels, use `total=True` with a
-  prescribed time grid.
+## Linear and nonlinear solvers
+
+`nonlinear="snes"` uses the full Jacobian with spin and load derivatives.
+`nonlinear="staggered"` takes one symmetric displacement correction per
+outer iteration. It retains vertical hydrostatic stiffness and lags the
+spin and lateral pressure derivatives in the matrix. The residual still
+includes these terms.
+
+`linear="lu"` selects MUMPS. `linear="amg"` uses PETSc GAMG with GMRES
+for SNES or CG for the symmetric correction. This choice applies to
+momentum. Bounded AT1 damage has its own reduced-space Newton solver.
 
 ## Convergence and retries
 
-The coupled solver requires a positive momentum reason, at least two
-outer iterations and two consecutive normalised L2 changes in damage
-below `sim.tol` (default `5e-6`). The second change must be no larger than
-the first. Normalisation divides by the L2 norm of one on the current mesh.
-The default outer limit is 300 iterations.
+The coupled solve requires a positive momentum reason and two successive
+normalised damage changes below `sim.tol` (default `5e-6`). The second
+change must be no larger than the first. The error is the $L^2$ norm of
+the change divided by the $L^2$ norm of one over the current mesh.
+The default outer limits are `min_its=2` and `max_its=300`. The calving
+tutorial sets its own limits and tolerance.
 
-| SNES reason | Momentum | Bounded AT1 damage |
+| PETSc SNES reason | Momentum | Bounded AT1 damage |
 | --- | --- | --- |
-| −5, iteration limit | Continue the outer iteration. A later positive momentum reason is required. | Keep the last iterate and warn if the whole iterate and residual are finite and the maximum bound violation is at most 1e-9. Otherwise fail. |
-| −6, line search | Continue the outer iteration. Three consecutive −6 exits with zero SNES iterations and damage change below tolerance fail the attempt. Other exits reset that counter. | Restore the previous damage iterate and fail the attempt. |
+| −5, iteration limit | Continue the outer iteration. A later positive reason is required. | Warn and retain the iterate only if the whole field and residual are finite and the largest bound violation is at most $10^{-9}$. Otherwise fail. |
+| −6, line search | Continue unless three consecutive −6 exits each have zero SNES iterations and damage change below tolerance. Then fail the attempt. | Restore the preceding damage iterate and fail the attempt. |
 
-These are SNES reason codes. The staggered KSP is a linear correction
-and uses PETSc's separate KSP reason codes. Its nonlinear force threshold
-is the larger of the 2D absolute tolerance `1e-10` and `1e-8` times the
-residual before correction. A failed adaptive attempt rolls back and
-retries at one fifth of the proposed timestep.
+Other momentum exits reset the −6 stall counter. A momentum SNES reason
+of −3 fails the solve. KSP uses separate linear convergence reasons.
+After a staggered correction, Kraken also checks the nonlinear force
+residual at the updated displacement and damage. Its limit is the larger
+of $10^{-10}$ and $10^{-8}$ times the residual norm before correction.
 
-## Compatibility
-
-`TensorMultirate` is an alias of `TensorQuadrature`.
-The original 2D UFL solver remains available as `kraken.momentum.TensorUFL`
-or `kraken.momentum.tensorquadrature.Tensor`. Existing calls to
-`Simulation.setup()` without a solver still select that reference.
-
-For a quasistatic elastic step, set `inertia=False` and
-`sim.params.dt.value = 0.0`. Use a positive interval in seconds for
-Maxwell–Glen creep.
+See [return flags and retries](base.md#return-flags) for how the coupled
+solver reports a trial to the time integrator.
 
 ## Adaptive stepping for a floating shelf
 
-This example keeps the original fourth-order 2D calving configuration.
-Set the physical parameters and the displacement and damage boundary
-conditions first.
+`TensorQuadrature` supports both ordinary and adaptive steps.
+`sim.enable_multirate()` selects the adaptive controller.
+[Compare the two stepping loops](base.md) before choosing where to
+commit a step. Prescribed opening experiments usually use a fixed
+schedule and `total=True`.
 
-```python
-from kraken.damage.higherorder import AT1Bounded
-from kraken.momentum import TensorQuadrature
+## Existing models
 
-sim.setup(TensorQuadrature, AT1Bounded, [u_bc, d_bc])
-sim.momentum.initial_infinite_shelf()
-sim.params.dt.value = 0.01 * sim.params.τ_float
-sim.enable_multirate(max_dtstar=16.)
+`kraken.momentum.TensorUFL` and `kraken.momentum.tensorquadrature.Tensor`
+name the same plane-strain UFL reference class. It is still the default
+for `Simulation.setup()`. The older import
+`kraken.momentum.tensorquadrature_multirate.TensorMultirate` aliases
+`TensorQuadrature`. Importing the alias does not enable BDF2.
 
-tstar = 0.
-for i in range(nt):
-    step = sim.advance_multirate()
-    tstar += step.dtstar
-    if step.flag == 4:
-        break
-```
+The mixed formulations in `kraken.momentum.tensor` use a different
+boundary space. They predate the current coupled driver. Use the
+[model selection guide](index.md) for new simulations.
 
-Set the initial physical timestep in the driver before enabling adaptive stepping.
-Kraken reads it once, converts it to units of `params.τ_float`, and caps it at
-`max_dtstar` (default 512). It takes one implicit backward Euler step to build the
-history, then uses variable-step BDF2 with implicit creep at every step size.
-The BDF2 mesh predictor extrapolates to the proposed endpoint. After restoring
-a checkpoint, set the desired first timestep and enable adaptive stepping again.
+## Reference
 
-A trial can take up to `sim.max_its` outer momentum–damage iterations. First-attempt
-convergence in at most `growth_iterations` (default 3) doubles the next timestep,
-up to the maximum. A slower convergence, or any successful retry, holds the
-accepted size. Solver failure, iteration exhaustion, invalid geometry or non-finite
-fields cause rollback and a retry at one fifth of the failed timestep.
-After `max_retries` (default 30) retries, Kraken restores the last accepted state
-and raises an error.
+::: kraken.momentum.quadrature.TensorQuadrature
+    options:
+      members: [__init__, refresh, timestep, read_checkpoint]
 
-`advance_multirate()` commits damage history and mesh motion once. `step.dtstar`
-is the accepted elapsed time, `step.iterations` counts its outer iterations, and
-`step.attempts` counts all trials. Flag 4 reports bottom damage at the accepted
-endpoint. The interval from the preceding step bounds the timing resolution.
-The driver handles output scheduling.
+::: kraken.momentum.elastic.Elasticity
+    options:
+      members: [timestep]
 
+::: kraken.momentum.tensorquadrature.Tensor
+    options:
+      members: false
 
-For an ADIOS checkpoint, read the deformed mesh at the checkpoint time,
-set up the same model and physical parameters on that mesh and call
-`sim.read_checkpoint(filename, t)`. The reference cell measures and
-material coordinates are recovered from the saved mass ratios and
-displacement. The first subsequent adaptive step uses backward Euler.
-
-## API
-
-:::kraken.momentum.quadrature
-
-:::kraken.momentum.elastic
-
-:::kraken.momentum.tensorquadrature
+::: kraken.momentum.base.Momentum.initial_infinite_shelf

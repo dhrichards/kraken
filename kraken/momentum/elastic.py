@@ -1,3 +1,5 @@
+"""Static elastic adjustment and alternative gravity degradation models."""
+
 import adios4dolfinx
 import basix.ufl as bufl
 from dolfinx import fem, default_scalar_type
@@ -10,10 +12,13 @@ from kraken.numerics import solvers
 
 
 class Elasticity(Momentum):
-    """Static elastic adjustment from a fixed initial elastic strain.
+    """Solve for the complete adjustment from a fixed elastic reference strain.
 
-    ``u`` is the complete adjustment from that initial state. Neither the
-    initial strain nor the mesh is advanced; there is no creep or inertia.
+    The displacement `u` is measured from the initial configuration.
+    The solver includes gravity, pressure and damage, with no creep or inertia.
+    Accepting the solution preserves the original geometry and reference strain.
+    For general 3D shear use a zero-duration TensorQuadrature equilibrium with
+    inertia and basal friction disabled.
     """
 
     def __init__(self, sim):
@@ -135,9 +140,9 @@ class ElasticityDegradedBodyForce(Elasticity):
 
 
 class ElasticityHybrid(ElasticityDegradedBodyForce):
-    """Degrade both gravity and the whole elastic stress; retain crack pressure.
+    """Degrade gravity and the full elastic stress while retaining crack pressure.
 
-    The fracture-driving energy is inherited unchanged.
+    The fracture-driving energy is inherited from Elasticity.
     """
 
     @property

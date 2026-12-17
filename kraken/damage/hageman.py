@@ -1,8 +1,10 @@
-"""Hessian-energy Hageman AT1 models with natural free boundaries.
+"""Fourth-order Hessian AT1 on simplices with natural free boundaries.
 
-For the linear mixed squared-Laplacian variants, use higherorder.AT1
-or higherorder.AT1Bounded instead.
+The interior penalty formulation uses a quadratic Bernstein damage
+space. Its auxiliary Laplacian is a diagnostic projection. The
+mixed first-degree squared-Laplacian models live in higherorder.
 """
+
 import numpy as np
 import ufl
 from dolfinx import fem, default_real_type
@@ -89,14 +91,14 @@ class _HagemanAT1Model:
 
 
 class HagemanAT1(_HagemanAT1Model, AugmentedLagrangian):
-    """Hageman fourth-order AT1 with augmented-Lagrangian constraints."""
+    """Hessian AT1 with augmented-Lagrangian constraints on Bernstein coefficients."""
 
 
 class HagemanAT1Bounded(_HagemanAT1Model, Bounded):
-    """Same Hageman energy and supplied toughness, with PETSc SNES VI.
+    """Hessian AT1 with PETSc bounds on the Bernstein coefficients.
 
-    Uses reduced-space active-set Newton (vinewtonrsls), enforcing
-    d_previous_time <= d <= 1 with an unrestricted auxiliary Laplacian.
+    Uses reduced-space active-set Newton. The projected Laplacian is
+    unrestricted. The damage space differs from higherorder.AT1Bounded.
     """
 
     def read_checkpoint(self, filename, t=0):

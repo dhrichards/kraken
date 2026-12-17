@@ -1,3 +1,10 @@
+"""Older mixed finite element formulations of plane-strain viscoelasticity.
+
+These classes use a mixed boundary space and predate the current
+fixed-point interface. Use kraken.momentum.TensorQuadrature for the
+moving-mesh tutorials.
+"""
+
 import adios4dolfinx
 from .base import Momentum
 import numpy as np
@@ -19,18 +26,11 @@ from kraken.boundaryconditions import marked_ds
 
 
 class Tensor(Momentum):
-    '''
-    Class for solving the momentum equation for a Maxwell viscoelastic material
+    """Mixed displacement and viscous strain increments on a moving mesh.
 
-    Time evolution is handled using a semi-Lagrangian approach, such that it solves for the change
-    in displacements at each timestep and the mesh is then moved. 
-
-    Solves for the change in total displacement, change in viscous displacement, and pressure as a mixed function.
-    The elastic displacement is then calculated as the difference between the total and viscous displacements.
-    The elastic strain is then calculated from the elastic displacement and the previous timestep's elastic strain.
-
-    The viscosity can be non-newtonian, for some power law
-    '''
+    The viscous unknown is a discontinuous three-component tensor
+    representation in plane strain. Pressure is absent from this space.
+    """
 
     def __init__(self, sim):
         super().__init__(sim)
@@ -190,18 +190,11 @@ class Tensor(Momentum):
 
 
 class Pressure(Tensor):
-    '''
-    Class for solving the momentum equation for a Maxwell viscoelastic material
+    """Mixed displacement, viscous strain and pressure increments.
 
-    Time evolution is handled using a semi-Lagrangian approach, such that it solves for the change
-    in displacements at each timestep and the mesh is then moved. 
-
-    Solves for the change in total displacement, change in viscous displacement, and pressure as a mixed function.
-    The elastic displacement is then calculated as the difference between the total and viscous displacements.
-    The elastic strain is then calculated from the elastic displacement and the previous timestep's elastic strain.
-
-    The viscosity can be non-newtonian, for some power law
-    '''
+    The pressure increment has its own continuous scalar subspace.
+    The displacement boundary callback receives the entire mixed space.
+    """
 
     def __init__(self, sim):
         super().__init__(sim)

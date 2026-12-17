@@ -1,9 +1,5 @@
-"""
-Plotting utilities for Kraken.
+"""Collective XDMF output and rank-local array and triangulation helpers."""
 
-Functions in this module enable writing to xdmfw as well as provide conversion between DOLFINx meshes and
-Matplotlib-compatible representations for visualisation and post-processing.
-"""
 from dolfinx import fem, io
 import adios4dolfinx
 from mpi4py import MPI
@@ -19,14 +15,16 @@ def write_xdmf(
     filename, msh, functions, names, t=0.0, *,
     quadrature_degree=None,
 ):
-    """
-    Write functions or UFL expressions to XDMF.
+    """Write a mesh and named fields at a single time to XDMF and HDF5.
 
-    Ordinary fields are interpolated to CG1.
-    Fields involving quadrature coefficients are averaged into DG0.
+    Call on all ranks with equal-length lists of expressions and names.
+    The file is opened in write mode. Use a distinct filename for each
+    state in a series. The caller sets the time units and field scaling.
 
-    quadrature_degree must match the quadrature fields' degree.
-    This assumes they use the default Basix quadrature rule.
+    Nodal expressions are interpolated to continuous degree one.
+    Expressions with quadrature coefficients are averaged over each
+    physical cell and written as DG0. Supply their `quadrature_degree`
+    using the default Basix rule. Use ADIOS checkpoints for restarts.
     """
     if len(functions) != len(names):
         raise ValueError("functions and names must have the same length.")
@@ -128,6 +126,7 @@ def write_xdmf(
 
 
 def scalar_to_array(msh, f):
+    """Interpolate a scalar expression to degree one and return its rank-local nodal values."""
     CG1 = fem.functionspace(msh, ("CG", 1))
     # Put onto CG1 space
 
@@ -140,6 +139,7 @@ def scalar_to_array(msh, f):
     
 
 def vector_to_array(msh, f):
+    """Return one local scalar array per component of a vector function supporting `sub`."""
     fis = []
     for i in range(f.ufl_shape[0]):
         fis.append(scalar_to_array(msh, f.sub(i)))
@@ -147,25 +147,11 @@ def vector_to_array(msh, f):
     return fis
 
 def dolfinx_to_array(msh, f):
-    """
-    Convert a scalar or vector DOLFINx/UFL function to NumPy arrays.
-    Parameters
-    ----------
-    msh : dolfinx.mesh.Mesh
-        The mesh on which the function is defined.
-    f : ufl.core.expr.Expr or dolfinx.fem.Function
-        Scalar or vector-valued UFL expression or DOLFINx function.
+    """Return a rank-local array for a scalar, or a list of arrays for a vector function.
 
-    Returns
-    -------
-    numpy.ndarray or list of numpy.ndarray
-        Nodal values of the function. Scalar fields return a single array;
-        vector fields return a list containing one array per component.
-
-    Raises
-    ------
-    NotImplementedError
-        If the input function has more than one tensor dimension.
+    Vector inputs must provide `sub(i)`. For a general UFL vector use
+    `scalar_to_array(msh, f[i])` on each component. Higher ranks raise
+    NotImplementedError. Values include local ghost entries.
     """
     if len(f.ufl_shape) == 0:
         return scalar_to_array(msh, f)
@@ -176,24 +162,10 @@ def dolfinx_to_array(msh, f):
             
 
 def get_triangulation(msh):
-    """
-    Extract the boundary outline of a two-dimensional triangular mesh.
+    """Return a Matplotlib Triangulation for a linear triangular mesh.
 
-    Boundary edges are identified as edges belonging to only one triangle.
-    The output is formatted as NaN-separated line segments, making it
-    directly compatible with Matplotlib ``plot`` calls.
-
-    Parameters
-    ----------
-    msh : dolfinx.mesh.Mesh
-        A two-dimensional triangular DOLFINx mesh.
-
-    Returns
-    -------
-    X : numpy.ndarray
-        x-coordinates of boundary line segments with NaN separators.
-    Y : numpy.ndarray
-        y-coordinates of boundary line segments with NaN separators.
+    Uses local triangle-to-vertex connectivity and the first two geometry
+    coordinates. Assumes vertex numbering matches geometry numbering.
     """
     connty = msh.topology.connectivity(2, 0)
     connty_array = np.array([connty.links(i)
@@ -206,24 +178,11 @@ def get_triangulation(msh):
     
 
 def get_outline(msh):
-    """
-    Extract the boundary outline of a two-dimensional triangular mesh.
+    """Return two coordinate arrays of NaN-separated triangle boundary segments.
 
-    Boundary edges are identified as edges belonging to only one triangle.
-    The output is formatted as NaN-separated line segments, making it
-    directly compatible with Matplotlib ``plot`` calls.
-
-    Parameters
-    ----------
-    msh : dolfinx.mesh.Mesh
-        A two-dimensional triangular DOLFINx mesh.
-
-    Returns
-    -------
-    X : numpy.ndarray
-        x-coordinates of boundary line segments with NaN separators.
-    Y : numpy.ndarray
-        y-coordinates of boundary line segments with NaN separators.
+    Edges belonging to one local triangle form the outline. On a partitioned
+    mesh these can include partition boundaries. Use a serial mesh for a
+    global outline.
     """
     x,y = msh.geometry.x[:,0], msh.geometry.x[:,1]
     

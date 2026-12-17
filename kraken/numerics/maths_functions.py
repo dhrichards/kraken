@@ -1,11 +1,16 @@
+"""Kinematics, pressure loads and ice flow laws in model units."""
+
 import ufl
 from .invariants import eigenstate
 from dolfinx import fem, default_scalar_type
 import numpy as np
 
 def viscous_strain(q):
-    # The old plane-strain vector stores tensor shear. The 3D vector stores
-    # engineering shear in the work-conjugate order xx, yy, zz, yz, xz, xy.
+    """Unpack a viscous strain increment into a symmetric 3 × 3 tensor.
+
+    The plane vector contains xx, zz and tensor xz. Zero trace gives yy.
+    The volume vector contains xx, yy, zz, 2yz, 2xz and 2xy.
+    """
     if ufl.shape(q) == (6,):
         return ufl.as_tensor([
             [q[0], q[5]/2, q[4]/2],
@@ -19,6 +24,7 @@ def viscous_strain(q):
     ])
 
 def L(du):
+    """Return the 3D displacement gradient, embedding a 2D section in the x–z plane."""
     if du.ufl_shape == (3,):
         return ufl.grad(du)
     # Mesh coordinates: (x, z)
@@ -31,22 +37,24 @@ def L(du):
 
 
 def tr_e(A):
-    ''' In 3D normal trace, in 2D a special trace, assuming that we have plane viscous strain rates,
-      then there is out of plane elastic strain which is always equal to:
-      e_yy = (e_xx + e_zz)/2
-      so that the trace is:
-      tr(A) = e_xx + e_yy + e_zz = 1.5*(e_xx + e_zz)'''
+    """Compute the trace for the supplied representation.
+
+    The reduced 2 × 2 convention assumes the missing transverse component
+    equals half the in-plane trace. For 3 × 3 material tensors the ordinary
+    trace includes the stored transverse component.
+    """
     if ufl.shape(A)[0] == 2:
         return 1.5*ufl.tr(A)
     else:
         return ufl.tr(A)
 
 def viscosity(ε, n, eps=1.e-11, A=1.0): 
-    '''Viscosity from Glens law'''
+    """Effective viscosity for Glen flow from a regularised strain-rate invariant."""
     εe2 = ufl.inner(ε, ε) / 2 + eps
     return  0.5*A**(-1/n) * εe2**((1 - n) / (2 * n))
 
 def viscosity_stress(σD,n,eps=1e-11,A=1.0):
+    """Effective viscosity from the deviatoric stress invariant."""
     σDe2 = ufl.inner(σD,σD)/2 + eps
     return (0.5/A)*σDe2**((1 - n) / 2)
 
@@ -71,14 +79,14 @@ def negative_part(x):
 
 
 def water_pressure(msh,v,ρw,ucstar=1.0, level = 0.0):
-    '''Water pressure, including how displacement changes water pressure'''
+    """Evaluate exterior hydrostatic pressure at the displaced vertical coordinate."""
     x = ufl.SpatialCoordinate(msh)
     z = x[msh.geometry.dim-1] + ucstar*v[msh.geometry.dim-1]
     z = z - level
     return ufl.max_value(0.0,-ρw*z) 
 
 def water_pressure_static(msh,ρw,level=0.0):
-    '''Water pressure, not dependent on displacement'''
+    """Evaluate hydrostatic pressure at the current mesh elevation."""
     x = ufl.SpatialCoordinate(msh)
     z = x[msh.geometry.dim-1]
     z = z - level
@@ -103,7 +111,7 @@ def modified_water_pressure(msh,ρw,ρm,sealevel=0.0,cracklevel=0.0):
 
 
 def body_force(msh):
-    '''Body force'''
+    """Return a constant downward unit vector in the mesh dimension."""
     if msh.geometry.dim == 2:
         f = fem.Constant(msh, default_scalar_type((0.0, -1.0)))
     else:
@@ -112,7 +120,7 @@ def body_force(msh):
 
 
 def rate_factor(T):
-    '''Ice Rate factor in ufl (T in celcius)'''
+    """Evaluate the cubic Glen rate factor in Pa⁻³ s⁻¹ for a UFL temperature in °C."""
     # https://elmerice.elmerfem.org/wiki/doku.php?id=problems:rheology
     R = 8.314
     Q = ufl.conditional(ufl.gt(T,-10),115e3,60e3)
@@ -122,7 +130,7 @@ def rate_factor(T):
     return A0*ufl.exp(-Q/(R*(T+273.15)))
 
 def rate_factor_np(T):
-    '''Ice rate factor in numpy (T in celcius)'''
+    """Evaluate the cubic Glen rate factor in Pa⁻³ s⁻¹ for NumPy temperatures in °C."""
     # https://elmerice.elmerfem.org/wiki/doku.php?id=problems:rheology
     R = 8.314
     Q = np.where(T>-10,115e3,60e3)
@@ -133,16 +141,12 @@ def rate_factor_np(T):
 
 
 def corotational_increment(du, ucstar):
-    """
-    Returns:
-        R3: incremental rotation, embedded in 3D
-        de3: logarithmic stretch increment in the new spatial frame,
-             scaled consistently with sym(L(du))
+    """Return the polar rotation and logarithmic stretch of an in-plane increment.
 
-    Assumes:
-        - tensor ordering is x, y, z, with y out of plane;
-        - det(f2) > 0;
-        - ucstar > 0.
+    The pair `(R3, de3)` is embedded in x, y, z order, with y transverse.
+    The stretch uses the scaling of `sym(L(du))`. A positive deformation
+    determinant and positive `ucstar` are required. The moving quadrature
+    solver uses the separate first-order Jaumann update.
     """
     L3 = L(du)
 

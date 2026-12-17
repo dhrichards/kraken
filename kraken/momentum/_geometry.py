@@ -6,7 +6,12 @@ from mpi4py import MPI
 
 
 class MovingGrid:
-    """Keep geometry-node and field order distinct, including ghost cells."""
+    """Track material coordinates and reject invalid trial geometries.
+
+    Map geometry nodes to local field indices, including ghosts. Test
+    orientation relative to the initial cell at the quadrature points
+    and corners of tensor-product cells. Affine triangles need one test.
+    """
 
     def _setup_geometry(self):
         mesh = self.sim.msh

@@ -1,3 +1,5 @@
+"""Shared damage fields, solver checks and checkpoint handling."""
+
 from kraken.numerics import energy_splits as es
 from dolfinx import fem, mesh
 from dolfinx.fem.petsc import NonlinearProblem
@@ -10,7 +12,12 @@ import adios4dolfinx
 import numpy as np
 
 class Damage:
-    '''Base class for damage models.'''
+    """Common interface for phase-field damage.
+
+    The scalar and mixed formulations expose `d` for use in forms and `w`
+    for the full solution vector. History-driven AT2 updates `Hprev` on
+    acceptance. Bounded AT1 uses accepted damage as its lower bound.
+    """
     def __init__(self, sim):
         self.sim = sim
 
@@ -68,6 +75,7 @@ class Damage:
 
     @property
     def g(self):
+        """Quadratic degradation with a residual stiffness given by `params.ge_tol`."""
         return es.degradation(self.d,self.sim.params.ge_tol)
 
 
@@ -100,7 +108,7 @@ class Damage:
 
     
     def timestep(self):
-        '''Update the history variable for the damage model.'''
+        """Update the running maximum of the thresholded drive for history-based AT2."""
         self.H_func = ufl.max_value(self.sim.momentum.ψplus - self.sim.params.ψcritstar, self.Hprev)
         self.Hupdated.interpolate(
             fem.Expression(

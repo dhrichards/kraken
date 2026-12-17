@@ -1,3 +1,9 @@
+"""Elastic energy, plane-strain stress splits and phase-field densities.
+
+The no-tension helpers use the plane-strain eigensystem for embedded
+3 × 3 tensors. TensorQuadrature evaluates the general 3D split in C.
+"""
+
 import ufl
 from .invariants import eigenstate, eigenstate_plane_strain
 from .maths_functions import positive_part, tr_e
@@ -15,13 +21,13 @@ def Eoverμ(ν):
     return 2*(1+ν)
 
 def cauchy_stress(ε,ν):
-    '''Non-dimensional cauchy stress'''
+    """Isotropic elastic stress in model units before degradation."""
     D = ufl.shape(ε)[0]
     return λoverμ(ν)*tr_e(ε)*ufl.Identity(D) + 2*ε 
 
 
 def free_energy(ε,ν):
-    '''Non-dimensional elastic free energy'''
+    """Elastic free-energy density in model units before degradation."""
     εD = ufl.dev(ε)
     return 0.5*Koverμ(ν)*tr_e(ε)**2 + ufl.inner(εD,εD) 
 
@@ -43,6 +49,11 @@ def free_energy(ε,ν):
 
 
 def free_energy_plus_dp(ε, ν, γ=2.2, eps=1e-19):
+    """Degradable Drucker–Prager energy with a regularised deviatoric strain norm.
+
+    The parameter γ sets the transition between the tensile, mixed and
+    compressive branches. The squared deviatoric norm includes eps.
+    """
     K = Koverμ(ν)
     εD2 = ufl.inner(ufl.dev(ε), ufl.dev(ε)) + eps
     
@@ -60,6 +71,7 @@ def free_energy_plus_dp(ε, ν, γ=2.2, eps=1e-19):
 
 
 def stress_plus_dp(ε, ν, γ=2.2, eps=1e-19):
+    """Degradable Drucker–Prager stress for the same γ and eps as the energy."""
     K = Koverμ(ν)
     εD2 = ufl.inner(ufl.dev(ε), ufl.dev(ε)) + eps
     D = ufl.shape(ε)[0]
@@ -78,7 +90,7 @@ def stress_plus_dp(ε, ν, γ=2.2, eps=1e-19):
 
 
 def free_energy_plus_nt(ε,ν):
-    '''Positive part of free energy from no-tension split'''
+    """Positive energy for the no-tension split of a plane-strain state."""
     D = ufl.shape(ε)[0]
     if D == 3:
         λ,M = eigenstate_plane_strain(ε)
@@ -99,7 +111,7 @@ def free_energy_plus_nt(ε,ν):
 
 
 def stress_plus_nt(ε,ν):
-    '''Positive part of stress for no-tension split'''
+    """Degradable stress for the no-tension split of a plane-strain state."""
     D = ufl.shape(ε)[0]
     E = Eoverμ(ν)
     if D == 3:
@@ -131,11 +143,12 @@ def stress_plus_nt(ε,ν):
 
 
 def degradation(d,k=1e-12):
-    '''Degradation function'''
+    """Quadratic stiffness degradation with residual fraction k at full damage."""
     return (1-k)*(1-d)**2 + k
 
 
 def crack_density_function(d,l,w=lambda d: d**2,cw=2):
+    """Return the local and gradient crack density divided by the normalisation cw."""
     return  (w(d)/l + l * ufl.inner(ufl.grad(d), ufl.grad(d)))/cw
 
 

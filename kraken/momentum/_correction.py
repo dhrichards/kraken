@@ -1,4 +1,4 @@
-"""PETSc displacement correction shared by elastic and moving-mesh solves."""
+"""PETSc displacement corrections for the staggered TensorQuadrature solver."""
 
 from dolfinx import fem
 from dolfinx.fem import petsc
@@ -7,6 +7,7 @@ from petsc4py import PETSc
 
 
 class Correction:
+    """Assemble a symmetric mechanics correction and monitor the free residual."""
     def _setup_correction(self):
         self._rhs, self._a = fem.form(-self.F), fem.form(self.J)
         self.b, self.A = petsc.create_vector(self._rhs), petsc.create_matrix(self._a)

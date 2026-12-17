@@ -1,3 +1,5 @@
+"""Second-order scalar phase-field models with first-degree continuous damage."""
+
 import adios4dolfinx
 from .base import Damage
 import basix.ufl as bufl
@@ -14,7 +16,7 @@ import numpy as np
 
 
 class LowerOrder(Damage):
-    ''' Parent class for lower order damage models, such as AT1 and AT2'''
+    """Store scalar damage, the accepted state and previous outer iterates."""
 
     def __init__(self, sim):
         super().__init__(sim)
@@ -55,8 +57,7 @@ class LowerOrder(Damage):
 
 
 class AT2(LowerOrder):
-    '''Lower oder AT2 phase-field damage model.
-      Irreversibility is enforced using a history variable, which is updated at each timestep.'''
+    """Second-order AT2 driven by a history of the thresholded positive energy."""
     def setup_weak_form(self):
         C3 = self.sim.params.C3; l = self.sim.params.lstar
         ν = self.sim.params.ν; ψcrit = self.sim.params.ψcritstar
@@ -78,6 +79,11 @@ class AT2(LowerOrder):
 
 
 class AT2Bounded(AT2):
+    """Bound second-order AT2 damage between its accepted value and one.
+
+    The drive is the non-negative part of the instantaneous difference
+    between the positive energy and the critical energy.
+    """
 
 
     keep_max_it = False
@@ -190,14 +196,13 @@ class AT2Bounded(AT2):
 
 
 class AT1(AT2Bounded):
-    """Standard second-order AT1 with bounded, irreversible CG1 damage.
+    """Second-order AT1 with irreversible scalar damage and a PETSc variational inequality.
 
-    gamma = 3/8 * (d/ell + ell*|grad(d)|**2).
-    Uses instantaneous psi_plus, with no threshold subtraction or history.
-    Uses the toughness supplied by the calling script without calibration.
-    Spatial positive toughness and length are supported.
-    Free boundaries have zero normal damage gradient; prescribed damage
-    values continue to come from the user's boundary callback.
+    The crack density is 3/8 times the sum of d/ℓ and ℓ times the squared
+    damage gradient. The instantaneous positive energy drives fracture.
+    Supply toughness and regularisation length explicitly. For a seed,
+    initialise `d` and call the damage object's `timestep` to set its lower
+    bound. Free surfaces have zero normal damage gradient.
     """
 
     keep_max_it = True

@@ -1,7 +1,7 @@
-"""Compiled updated-Lagrangian Maxwell–Glen momentum in plane strain and 3D.
+"""Compiled updated-Lagrangian Maxwell–Glen mechanics in plane strain and 3D.
 
-The FE space determines the dimension. Boundary values are displacement
-increments unless total=True, used by the material-coordinate rift drivers.
+The mesh dimension selects a 3 × 3 or 6 × 6 material tangent. Both paths
+update full elastic strain and share the same Simulation time integrators.
 """
 
 import adios4dolfinx
@@ -34,6 +34,7 @@ def _load_material(plane):
 
 
 def engineering(e):
+    """Pack a symmetric 3D strain as xx, yy, zz, 2yz, 2xz, 2xy."""
     return ufl.as_vector([e[0, 0], e[1, 1], e[2, 2], 2 * e[1, 2], 2 * e[0, 2], 2 * e[0, 1]])
 
 
@@ -66,16 +67,30 @@ def _plane_strain(e):
 
 
 class TensorQuadrature(Correction, MovingGrid, QuadratureState):
-    """One moving-mesh solver, with a compact tangent selected at setup.
+    """Solve for displacement and update the constitutive state at quadrature points.
 
-    nonlinear="snes" uses the full Jacobian. "staggered" takes one symmetric
-    quasi-Newton correction per damage iteration. linear="lu" selects MUMPS
-    and "amg" selects GAMG with GMRES or CG respectively.
+    The 2D defaults are SNES, MUMPS, inertia and lagged cubic fluidity.
+    In 3D use Q1 hexahedra with degree-two quadrature. Defaults are a
+    staggered displacement correction, CG with GAMG, no inertia and implicit
+    cubic creep. Adaptive stepping requests implicit creep in both dimensions.
+
+    `nonlinear="snes"` uses the full Jacobian. `nonlinear="staggered"`
+    uses one symmetric correction per outer iteration. `linear="lu"` selects
+    MUMPS. `linear="amg"` selects GAMG with GMRES for SNES or CG for the
+    symmetric correction. The damage solver chooses its own linear solver.
     """
 
     def __init__(
         self, sim, *, linear=None, nonlinear=None, wet=None, inertia=None, jaumann=True, total=False
     ):
+        """Configure mechanics on a simulation with real double-precision PETSc.
+
+        Use `wet=False` for dry tests. The default wet model includes gravity,
+        ocean pressure and crack pressure. Zero-duration equilibrium requires
+        `inertia=False` and no basal friction. Jaumann rotation defaults to on.
+        Prescribe displacement increments unless `total=True`, which uses the
+        cumulative displacement on material points.
+        """
         mesh, p = sim.msh, sim.params
         self.dim = mesh.geometry.dim
         self.plane = self.dim == 2
@@ -266,6 +281,7 @@ class TensorQuadrature(Correction, MovingGrid, QuadratureState):
         scatter_volume(self._buffers, tangent)
 
     def refresh(self, tangent=False):
+        """Evaluate trial stress and creep, optionally also updating the material tangent."""
         mesh, p = self.sim.msh, self.sim.params
         dt = float(p.dt.value) / float(p.τ_float)
         if (
@@ -318,6 +334,7 @@ class TensorQuadrature(Correction, MovingGrid, QuadratureState):
                 self._configure_linear(k, self.solver.getJacobian()[0], symmetric=False)
 
     def solve(self, assemble=True, safeguard=False):
+        """Perform a momentum solve or one staggered correction at the current damage."""
         if self.solver_kind == "snes":
             super().solve()
             return
@@ -327,11 +344,12 @@ class TensorQuadrature(Correction, MovingGrid, QuadratureState):
             self.fluidity_prev_it.x.scatter_forward()
 
     def force_limit(self):
-        """A linear KSP success alone cannot certify nonlinear equilibrium."""
+        """Return the nonlinear force threshold based on the pre-correction residual."""
         return max(self.force_tolerance, self.force_rtol * self.pre_norm)
 
     def finish_stagger(self):
         # Re-evaluate at the new damage before committing material history.
+        """Re-evaluate the nonlinear residual at the updated displacement and damage."""
         return self.residual() <= self.force_limit()
 
     def sync_q(self):
@@ -350,7 +368,11 @@ class TensorQuadrature(Correction, MovingGrid, QuadratureState):
         self.ε_e_prev_time.x.scatter_forward()
 
     def timestep(self, move_mesh=True, *, mesh_origin=None):
-        """Commit exactly one accepted increment. Trial evaluations never move nodes."""
+        """Commit the accepted displacement and material fields and normally move nodes.
+
+        Use `Simulation.timestep` for manual coupled steps. The adaptive
+        controller supplies its own geometry origin and commits internally.
+        """
         mesh, p = self.sim.msh, self.sim.params
         if move_mesh:
             x, det = self._candidate(mesh_origin)
@@ -382,6 +404,7 @@ class TensorQuadrature(Correction, MovingGrid, QuadratureState):
         self.revert()
 
     def revert(self):
+        """Reset displacement and viscous increments for the next trial."""
         self.w.x.array[:] = self.w_prev_time.x.array if self.total else 0.0
         self.w_prev_it.x.array[:] = self.w.x.array
         self.dq.x.array.fill(0.0)
@@ -411,6 +434,10 @@ class TensorQuadrature(Correction, MovingGrid, QuadratureState):
             adios4dolfinx.write_function(filename, self.q, name="viscous_history", time=t)
 
     def read_checkpoint(self, filename, t=0):
+        """Reload material fields and recover reference geometry from displacement.
+
+        The simulation must already use the deformed mesh at the requested time.
+        """
         super().read_checkpoint(filename, t)
         if not self.plane:
             adios4dolfinx.read_function(filename, self.q, name="viscous_history", time=t)

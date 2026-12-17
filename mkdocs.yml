@@ -1,33 +1,47 @@
 site_name: Kraken
-site_description: Phase-field fracture modelling framework
+site_description: Phase-field fracture of floating ice with FEniCSx
+repo_url: https://github.com/dhrichards/kraken
+repo_name: dhrichards/kraken
+edit_uri: edit/main/docs/
 
 
-theme: 
-    name: 'readthedocs'
-    #name: 'material'    
-    features:
-        - content.code.copy
+theme:
+  name: readthedocs
 
 nav:
-  - About: index.md
+  - Overview: index.md
   - Install: install.md
   - Tutorials:
     - Elastic iceberg: tutorials/1_elastic_iceberg.py
     - Thin-edge calving: tutorials/iceshelf_calving.py
     - A viscoelastic rift in 3D: tutorials/rift3d.py
   - API:
-    - Base: api/base.md
-    - Damage: api/damage.md
+    - Choose a model: api/index.md
+    - Simulation and time stepping: api/base.md
     - Momentum: api/momentum.md
-    - Parameters: api/parameters.md
-    - Numerics: api/numerics.md
-    - Boundary Conditions: api/boundaryconditions.md
+    - Damage: api/damage.md
+    - Parameters and units: api/parameters.md
     - Meshes: api/meshes.md
-    - Plotting: api/plotting.md
+    - Boundary conditions: api/boundaryconditions.md
+    - Output and restart: api/plotting.md
+    - Numerics: api/numerics.md
+  - Verification:
+    - Quadrature comparisons: quadrature-checks.md
+    - Moving 3D meshes: rift3d.md
+    - Archived 200 m rift: rift200.md
 
 plugins:
   - search
-  - mkdocstrings
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [.]
+          options:
+            show_source: false
+            show_root_heading: true
+            show_root_full_path: true
+            heading_level: 3
+            members_order: source
   - mkdocs-jupyter:
       include_source: true
       markdown_cell_processor: mkdocs
@@ -46,7 +60,7 @@ markdown_extensions:
     - pymdownx.inlinehilite
     - pymdownx.snippets
     - pymdownx.blocks.html
-#    - pymdownx.superfences
+    - pymdownx.superfences
 
 extra_javascript:
   - https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-mml-chtml.js

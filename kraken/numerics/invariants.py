@@ -1,3 +1,5 @@
+"""Principal invariants and spectral decompositions of UFL tensors."""
+
 import ufl
 # Copied completely from https://github.com/fenics-dolfiny/dolfiny/blob/main/src/dolfiny/invariants.py
 

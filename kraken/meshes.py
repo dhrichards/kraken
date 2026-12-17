@@ -1,3 +1,9 @@
+"""DOLFINx mesh refinement in scaled coordinates.
+
+Use refine_by_area to refine selected triangles before solver setup.
+The active helpers use DOLFINx directly and require no Gmsh installation.
+"""
+
 #%%
 # import gmsh
 from mpi4py import MPI
@@ -382,8 +388,13 @@ def fenicsx_refined_mesh(L,small_size,
                                         htop=0.125,
                         large_size=0.32,
                         cell_type = mesh.CellType.triangle, htop2 = 0.125):
-    
-    
+    """Create a unit-thickness section with fine cells at the surface and front.
+
+    Lengths are in units of the thickness. The initial grid uses integer
+    interval counts, so `small_size` is a target. An extra pass refines
+    the front below the top fraction `htop2`. Use `refine_by_area` for
+    direct control of the starting intervals and the number of passes.
+    """
     H=1
     # make large_size a power of 2 of small_size
     n_div = int(np.log2(large_size/small_size))
@@ -439,7 +450,13 @@ def fenicsx_refined_mesh(L,small_size,
     
 
 def refine_by_area(msh, cell_criterion, n_div=1):
+    """Refine marked cells and return the resulting mesh.
 
+    At each pass `cell_criterion` receives a coordinate array of cell
+    midpoints with one column per locally owned cell. Return a Boolean mask
+    of shape `(n_cells,)`. Each pass marks incident edges and repartitions
+    with shared-facet ghosts. Build the simulation on the returned mesh.
+    """
     for i in range(n_div):
         # Compute midpoints for all cells on process
         cells_local = np.arange(msh.topology.index_map(

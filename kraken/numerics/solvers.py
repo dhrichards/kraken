@@ -1,3 +1,5 @@
+"""PETSc residual and Jacobian assembly for scalar, vector and block problems."""
+
 from petsc4py import PETSc
 import ufl
 from dolfinx import fem
@@ -15,6 +17,7 @@ import numpy as np
 
 
 class SNESProblem:
+    """Assemble a UFL residual and its supplied or automatically differentiated Jacobian."""
     def __init__(self, F, u, bcs, J=None):
         V = u.function_space
         du = ufl.TrialFunction(V)
@@ -52,6 +55,11 @@ class SNESProblem:
 
 
 class SNESProblemMOD:
+    """Assemble a nonlinear problem with an optional local material update.
+
+    Residual and Jacobian callbacks share the constitutive state for a
+    given displacement. All ranks agree when the local update must run.
+    """
     def __init__(self, F, u, bcs, J=None, constitutive_update=None):
         V = u.function_space
         du = ufl.TrialFunction(V)
@@ -139,6 +147,7 @@ class SNESProblemMOD:
 
 
 class NonlinearPDE_SNESProblem():
+    """Assembly callbacks for monolithic, block and nested PETSc problems."""
     def __init__(self, F, J, soln_vars, bcs, P=None):
         self.L = F
         self.a = J

@@ -1,3 +1,9 @@
+"""Fourth-order mixed models for damage and its auxiliary Laplacian.
+
+AT1Bounded and AT1 use the same squared-Laplacian crack density with
+different constraints. For second-order AT1 see lowerorder.AT1.
+"""
+
 from .base import Damage
 import basix.ufl as bufl
 import ufl
@@ -11,11 +17,12 @@ from dolfinx.fem.petsc import LinearProblem
 
 
 class AT2(Damage):
-    '''
-    Higher order AT2 phase-field damage model.
-    This is solved using a mixed formulation, where the damage field and its Laplacian are solved for simultaneously.
-    Irreversibility is enforced using a history variable, which is updated at each timestep.
-    '''
+    """Fourth-order AT2 with a history of the thresholded energy.
+
+    The mixed solution contains damage and its Laplacian. Both fields
+    use first-degree continuous elements by default. The user callback
+    receives the damage component.
+    """
     def __init__(self, sim):
         super().__init__(sim)
         auxiliary_element = self.d_el
@@ -48,6 +55,10 @@ class AT2(Damage):
         return self.d_el
 
     def set_damage_bcs(self, new_bcs):
+        """Apply user damage data and a zero Laplacian on selected exterior facets.
+
+        The auxiliary condition uses the coordinate marker excluding x = 0.
+        """
         free_boundary = lambda x: ~np.isclose(x[0], 0.0)
         self.bc_d = list(new_bcs(self.W.sub(0)))
         self.bc_d.append(
@@ -179,13 +190,11 @@ class AT2(Damage):
 
 
 class Bounded(AT2):
-    '''
-    Higher order AT2 phase-field damage model.
-    This is solved using a mixed formulation, where the damage field and its Laplacian are solved for simultaneously.
-    Uses the signed instantaneous psi_plus - psi_crit driving energy.
-    Irreversibility is enforced by d_previous_time <= d <= 1;
-    the auxiliary Laplacian has no inequality bounds.
-    '''
+    """Mixed fourth-order AT2 with the signed instantaneous energy difference.
+
+    A reduced-space PETSc variational inequality bounds damage between its
+    accepted value and one. The auxiliary Laplacian remains unrestricted.
+    """
     def __init__(self, sim):
         super().__init__(sim)
         self.lower_bound = fem.Function(self.W, name="damage_lower_bound")
@@ -303,13 +312,11 @@ class Bounded(AT2):
 
 
 class AugmentedLagrangian(AT2):
-    """Higher-order AT2 with signed drive and nodal augmented-Lagrangian bounds.
+    """Fourth-order AT2 with a signed drive and augmented-Lagrangian bounds.
 
-    Enforces d_previous_time <= d <= 1; the Laplacian remains unrestricted.
-    Multipliers are updated outside an ordinary Newton solve. A numerical
-    proximal term stabilises negative curvature of the signed-drive problem;
-    its anchor is updated each outer iteration, so it vanishes at convergence.
-    Neither the drive nor the returned damage field is clipped.
+    The multipliers enforce irreversibility and the upper bound on damage.
+    The Laplacian is unrestricted. Each outer update moves the anchor of
+    the proximal stabilisation term, which vanishes at convergence.
     """
 
     def __init__(self, sim):
@@ -566,12 +573,11 @@ class AugmentedLagrangian(AT2):
 
 
 class _AT1Model:
-    """Mixed CG1 higher-order AT1 with squared-Laplacian regularisation.
+    """Mixed fourth-order AT1 using the square of the Laplacian.
 
-    Retains the original mixed formulation and its lap=0 free-boundary
-    condition. Uses instantaneous psi_plus and the supplied toughness.
-    Set Kic in the calling script; this model never calibrates it.
-    This is distinct from Hageman's Hessian model in damage.hageman.
+    The drive is the instantaneous positive energy. Supply fracture
+    toughness explicitly. The auxiliary boundary marker is inherited from
+    AT2. The Hessian formulation has a separate implementation in hageman.
     """
 
     def driving_coefficient(self):
@@ -590,11 +596,16 @@ class _AT1Model:
 
 
 class AT1(_AT1Model, AugmentedLagrangian):
-    """Mixed squared-Laplacian AT1 with augmented-Lagrangian constraints."""
+    """Mixed fourth-order AT1 with augmented-Lagrangian damage constraints."""
 
 
 class AT1Bounded(_AT1Model, Bounded):
-    """Mixed squared-Laplacian AT1 with PETSc reduced-space VI constraints."""
+    """Mixed fourth-order AT1 with a PETSc reduced-space variational inequality.
+
+    Use `d` for the damage expression and `w.x.array[d_to_W]` for its nodal
+    values. The auxiliary Laplacian has no inequality bounds. This class
+    supports adaptive stepping with TensorQuadrature.
+    """
 
     def read_checkpoint(self, filename, t=0):
         super().read_checkpoint(filename, t)
