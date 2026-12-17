@@ -33,12 +33,9 @@ sim.enable_multirate(max_dtstar=100.)
 step = sim.advance_multirate()
 ```
 
-For a complete unseeded example run `python3 scripts/check_quadrature.py` on
-one rank. The test sets the physical and numerical parameters identically
-in 2D and 3D, applies reflection conditions to the end faces, leaves the
-vertical motion free and compares every node on the two grids. Use
-`--linear lu` or `--nonlinear snes` to change the mechanics solver.
-The comparison uses 5 m spacing and a 10 m regularisation length.
+The [200 m shelf comparison](../quadrature-checks.md) checks the plane-strain
+limit of a laterally confined 3D shelf with 5 m spacing and a 10 m
+regularisation length.
 
 | Setting | Plane strain | Full 3D |
 | --- | --- | --- |
@@ -89,9 +86,8 @@ exponents are 1 and 3. The native solvers require real double precision.
 - Adaptive stepping supports a floating shelf with active bounded AT1
   damage, either scalar `lowerorder.AT1` or mixed `higherorder.AT1Bounded`.
   During BDF2 the increment BC belongs to the effective solve interval.
-  For time-dependent prescribed openings on material labels the existing
-  [rift driver](../rift3d.md) uses total displacement and a prescribed
-  time grid. It retains the original loading schedule.
+  For prescribed openings on material labels, use `total=True` with a
+  prescribed time grid.
 
 ## Convergence and retries
 
@@ -110,8 +106,7 @@ These are SNES reason codes. The staggered KSP is a linear correction
 and uses PETSc's separate KSP reason codes. Its nonlinear force threshold
 is the larger of the 2D absolute tolerance `1e-10` and `1e-8` times the
 residual before correction. A failed adaptive attempt rolls back and
-retries at one fifth of the proposed timestep. A prescribed rift load
-sequence stops on failure without committing the failed step.
+retries at one fifth of the proposed timestep.
 
 ## Compatibility
 
@@ -120,9 +115,9 @@ The original 2D UFL solver remains available as `kraken.momentum.TensorUFL`
 or `kraken.momentum.tensorquadrature.Tensor`. Existing calls to
 `Simulation.setup()` without a solver still select that reference.
 
-Both 3D rift drivers use `TensorQuadrature` with `total=True`, `inertia=False`
-and the chosen value of `wet`. For an elastic step set `sim.params.dt.value = 0.0`.
-Use a positive interval in seconds for Maxwell–Glen creep.
+For a quasistatic elastic step, set `inertia=False` and
+`sim.params.dt.value = 0.0`. Use a positive interval in seconds for
+Maxwell–Glen creep.
 
 ## Adaptive stepping for a floating shelf
 
@@ -174,7 +169,6 @@ set up the same model and physical parameters on that mesh and call
 `sim.read_checkpoint(filename, t)`. The reference cell measures and
 material coordinates are recovered from the saved mass ratios and
 displacement. The first subsequent adaptive step uses backward Euler.
-The [rift drivers](../rift3d.md) use NPZ checkpoints with material coordinates and strain history.
 
 ## API
 

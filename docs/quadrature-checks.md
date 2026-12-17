@@ -18,8 +18,7 @@ points at both Δt* = 0.01 and 100.
 
 ## Matched 200 m shelf
 
-Run `python3 scripts/check_quadrature.py` with one MPI rank and one thread
-per numerical library. The shelf is 240 m long and 200 m thick. The
+The comparison used one MPI rank and one thread per numerical library. The shelf is 240 m long and 200 m thick. The
 3D extrusion is 10 m wide. Both sections use 5 m cells, a 10 m length
 scale, 100 kPa nominal strength, degree-two quadrature, first-order
 displacement, second-order bounded AT1 and no seed. The initial stress is
@@ -84,20 +83,8 @@ equilibrium. Its nominal in-plane spacing is 5 m in x and 50/11 m in y.
 These small checks do not establish mesh convergence or timestep accuracy
 for a propagating production rift.
 
-## Reproducing the fracture checks
+## Reproducing the comparisons
 
-Build the extension as described in [the installation guide](install.md).
-Choose fresh output directories for each run.
-
-```bash
-python3 scripts/intact.py --dim 3 --height 450 --h 5 --width 10 \
-  --jitter .001 --minit 42 --tol 1e-6 --ksp 1e-8 --out intact450
-
-rift=(python3 scripts/viscorift3d.py --wet --second \
-  --box 80 50 20 --seed 20 --cells 16 11 4 --ell 10 --Kic 546.04 \
-  --free-float --steps 3 --ramp-days .4 --ramp-mm 1 --hold-days .08 \
-  --hold-steps 1 --cell-fields --checkpoint-every 1)
-mpirun -n 2 "${rift[@]}" --out rift
-python3 scripts/check_updated3d.py rift
-"${rift[@]}" --restart-from rift/step002.npz --out rift_restart
-```
+The [original benchmark instructions](https://github.com/dhrichards/kraken/blob/bbd74b1b2e684af66b36fa7b68e17536af12b205/docs/quadrature-checks.md)
+refer to Kraken revision `bbd74b1`, which includes the experiment drivers.
+The [installation guide](install.md) describes how to run the current test suite.

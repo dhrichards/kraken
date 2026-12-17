@@ -26,7 +26,6 @@ python3 setup.py build_ext --inplace --force
 python3 -c 'from kraken.momentum._quadrature import plane_strain, volume'
 python3 -m pytest -q tests
 mpirun -n 2 python3 -m pytest -q tests
-python3 scripts/check_quadrature.py
 ```
 
 See the [quadrature solver guide](api/momentum.md) for the dimension,

@@ -6,26 +6,11 @@ rotation. The displacement and damage fields use Q1 hexahedra. In the elastic
 driver every opening increment has zero duration, so the viscous strain increment
 vanishes. The viscoelastic driver uses physical time during the ramp and hold.
 
-## Run a case
+## Archived experiment
 
-Use the [DOLFINx 0.9 environment](install.md) with real double precision PETSc,
-MPI and a C compiler. From the Kraken repository root run the following commands
-with new output directories.
-
-```bash
-export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
-export PYTHONPATH="$PWD:${PYTHONPATH:-}"
-python3 setup.py build_ext --inplace --force
-mpirun -n 2 python3 tests/test_updated3d_patch.py
-
-case_args=(--wet --second --free-float --box 80 50 20 --seed 20 \
-  --cells 16 11 4 --ell 10 --Kic 546.04)
-python3 scripts/rift3d.py "${case_args[@]}" --loads 0 .333 .667 --out elastic
-mpirun -n 2 python3 scripts/viscorift3d.py "${case_args[@]}" \
-  --ramp-mm 1 --steps 3 --ramp-days .4 --hold-days .08 --hold-steps 1 \
-  --cell-fields --checkpoint-every 1 --out visco
-python3 scripts/check_updated3d.py visco
-```
+The [original commands](https://github.com/dhrichards/kraken/blob/bbd74b1b2e684af66b36fa7b68e17536af12b205/docs/rift3d.md) and the drivers described here
+are available at revision `bbd74b1`. The current package provides the solver
+independently of these experiments.
 
 The example uses a small 80 × 50 × 20 m shelf. For a graded grid see the
 [200 m thick shelf](rift200.md). By default the drivers use a 240 × 120 × 40 m

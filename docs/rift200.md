@@ -1,28 +1,8 @@
 # Moving 3D rift with second-order AT1
 
-Run these examples from the Kraken source directory using DOLFINx 0.9, real PETSc, mpi4py, NumPy and a C compiler. The wrapper builds the shared C extension and saves the material grid axes. Each experiment needs a new output directory. By default it uses three MPI ranks. Set NP or PYTHON to select the rank count or interpreter.
-
-```bash
-bash scripts/run_rift200.sh results fast onsetWide
-bash scripts/run_rift200.sh results halfDt z10
-bash scripts/run_rift200.sh results s100 s100wide
-bash scripts/run_rift200.sh results tests200
-python3 scripts/check_updated3d.py results/tests200
-```
-
-An equivalent direct command for the small 200 m case is
-
-```bash
-export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
-export PYTHONPATH="$PWD:${PYTHONPATH:-}"
-python3 setup.py build_ext --inplace
-python3 scripts/make_rift_grids.py --out axes
-mpirun -n 3 python3 scripts/viscorift3d.py \
-    --wet --second --free-float --Kic 546.04 --ell 10 \
-    --axes-file axes/strip.json --seed 300 --ramp-mm 5 --ramp-days .4 \
-    --steps 10 --hold-days .08 --hold-steps 2 --safe-after 400 \
-    --max-its 600 --checkpoint-every 9 --out small200
-```
+This page records the 200 m shelf experiment. The [original run instructions](https://github.com/dhrichards/kraken/blob/bbd74b1b2e684af66b36fa7b68e17536af12b205/docs/rift200.md)
+use the mesh generator and simulation drivers from revision `bbd74b1`.
+All command-line options below refer to that revision.
 
 ## Model
 
