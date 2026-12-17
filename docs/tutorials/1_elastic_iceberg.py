@@ -5,8 +5,6 @@
 # Solve for the elastic adjustment and damage in a vertical section through
 # the iceberg. This is a single static solve, so there is no time loop.
 #
-# ![Vertical displacement and surface damage on the right half of the iceberg](images/iceberg.png)
-#
 # <a href="1_elastic_iceberg.py" download>Download the Python example</a>
 #
 # From the root of an installed Kraken checkout, run
@@ -28,13 +26,14 @@ import kraken as kr
 # The iceberg is 1 km long and 250 m thick. Symmetry lets us model just the
 # 500 m between the centre and the right end. Kraken scales coordinates
 # by the thickness $H$. The base is at $z/H=0$ and the surface at $z/H=1$.
-# Use two cell intervals per regularisation length $\ell$.
+# With $\ell=5$ m and $h=\ell/2=2.5$ m, the half-domain has 200 intervals
+# along its length and 100 through the thickness.
 
 # %%
 comm = MPI.COMM_WORLD
 H = 250.0  # m
 half_length = 500.0  # m
-ell = 25.0  # m
+ell = 5.0  # m
 h = ell / 2
 
 msh = mesh.create_rectangle(
@@ -102,9 +101,9 @@ if flag not in (1, 4):
 # `displacement_mm`. The mesh stays in its original position. The fields
 # are written on that mesh, with coordinates in units of $H$.
 #
-# With these parameters the peak damage is about 0.21. The exposed end
-# moves down by about 6 mm while the centre rises by about 3 mm.
-# The black contour in the figure marks zero vertical displacement.
+# To inspect individual crevasses, zoom in on the upper surface and
+# plot damage along it. For each peak, follow the damaged band down
+# through the ice to see how far it extends.
 
 # %%
 out = Path("outputs/iceberg")

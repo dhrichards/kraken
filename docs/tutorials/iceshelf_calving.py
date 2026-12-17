@@ -6,12 +6,11 @@
 # develop at the surface and propagate towards the base. There is no seed
 # crack or imposed opening.
 #
-# ![Damage near the surface in the first step and along the front at the stopping point](images/calving.png)
-#
 # This example adapts [iceshelf.py from Icebergpaperfigures](https://github.com/dhrichards/Icebergpaperfigures/blob/94e5f02dc5236926ae9ca88bc73276f907e470ff/scripts/iceshelf.py).
-# It uses a shorter shelf, a larger regularisation length and Kraken's
-# compiled `TensorQuadrature` solver to keep the run small.
-# Run `python3 docs/tutorials/iceshelf_calving.py` from the repository root.
+# It uses the same thickness and regularisation length on a shorter shelf
+# with Kraken's `TensorQuadrature` solver and multirate stepping.
+# From the repository root, run `mpirun -n 4 python3 docs/tutorials/iceshelf_calving.py`
+# or adjust the rank count to suit your machine.
 #
 # <a href="iceshelf_calving.py" download>Download the Python example</a>
 
@@ -30,21 +29,22 @@ from kraken.numerics.maths_functions import rate_factor_np
 # ## Choose the resolution
 #
 # The shelf is 500 m thick and 2.5 km long. The coordinates below are
-# $(x/H,z/H)$, with $z=0$ at the base. Aim for $h=\ell/2$ in the
-# fracture region and roughly $0.2H$ elsewhere. Each refinement halves
-# the local spacing. The two passes here take it from 100 m to 25 m.
+# $(x/H,z/H)$, with $z=0$ at the base. With $\ell=5$ m the target
+# spacing in the fracture region is $h=\ell/2=2.5$ m. Start with 20 m
+# intervals, which divide the thickness exactly. Three local refinements
+# halve the spacing successively to 10 m, 5 m and 2.5 m.
 
 # %%
 comm = MPI.COMM_WORLD
 H = 500.0  # m
 length_over_H = 5.0
-ell = 50.0  # m
+ell = 5.0  # m
 strength = 100e3  # Pa
 temperature = -10.0  # degrees Celsius
 
-fine = ell / (2 * H)
-levels = max(0, int(np.log2(0.2 / fine)))
-coarse = fine * 2**levels
+h = ell / 2
+levels = 3
+coarse = h * 2**levels / H
 msh = mesh.create_rectangle(
     comm,
     [[0.0, 0.0], [length_over_H, 1.0]],
@@ -118,8 +118,8 @@ model.momentum.initial_infinite_shelf()
 #
 # Both paths start with damage active and $\Delta t^*=0.01$, where
 # $\Delta t^*=\Delta t/\tau$. The default uses backward Euler for the
-# first step and adaptive BDF2 afterwards. `advance_multirate()` already
-# advances the mesh and the material history.
+# first step and adaptive BDF2 afterwards, up to $\Delta t^*=32$.
+# `advance_multirate()` already advances the mesh and the material history.
 #
 # Set `adaptive = False` to follow the ordinary stepping in `iceshelf.py`.
 # That path tries $\Delta t^*=2$ from step two, regrows the step after a
@@ -184,13 +184,6 @@ else:
 # already include mesh motion. Multiply them by $H$ to obtain metres.
 #
 # Flag 4 means the converged field has $\sqrt{\int_{\rm base} d^2\,ds}>0.05$
-# in scaled coordinates. In the example run this happens after about
-# 63.5 days. At this coarse resolution the damaged band follows the front
-# face down to the base. The flag alone cannot tell us whether a distinct
-# iceberg has detached. Kraken leaves the damaged ice in the mesh.
-#
-# For a finer experiment, set `length_over_H = 10.0` and `ell = 5.0`
-# to match the paper driver's default geometry and length scale. This
-# tutorial keeps the target spacing at $h=\ell/2$ in the refined region.
-# Both the mesh spacing and the toughness change in this experiment,
-# so the stopping time can change too.
+# in scaled coordinates. Check whether a continuous band of high damage
+# connects a surface crevasse to the base. The flag alone cannot tell us
+# whether an iceberg has detached. Kraken leaves the damaged ice in the mesh.
