@@ -183,5 +183,3 @@ The [rift drivers](../rift3d.md) use NPZ checkpoints with material coordinates a
 :::kraken.momentum.elastic
 
 :::kraken.momentum.tensorquadrature
-
-:::kraken.momentum.tensorlinearised
