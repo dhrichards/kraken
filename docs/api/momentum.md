@@ -21,7 +21,7 @@ rift_solver = partial(TensorQuadrature, total=True, wet=True, inertia=False)
 | `TensorQuadrature` setting | Plane strain | Full 3D |
 | --- | --- | --- |
 | Coordinates | $x,z$ | $x,y,z$ |
-| Geometry | Straight triangles or bilinear quadrilaterals | Trilinear hexahedra |
+| Geometry | Straight triangles or bilinear quadrilaterals | Affine tetrahedra or trilinear hexahedra |
 | Displacement and quadrature | The shelf uses P2 triangles and degree six. P1 and Q1 are also supported. | Set `sim.order = 1` and `sim.quad_degree = 2` |
 | Tangent columns | $xx, zz, 2xz$ | $xx, yy, zz, 2yz, 2xz, 2xy$ |
 | Tangent per quadrature point | 3 × 3, 72 bytes | 6 × 6, 288 bytes |
@@ -36,6 +36,12 @@ Only the material tangent has the storage cost shown above. The
 plane-strain path processes output in batches of up to 8,192 points per
 rank. See [tensor conventions](numerics.md) and the
 [200 m shelf comparison](../quadrature-checks.md).
+
+The 3D default quadrature rule has four points per P1 tetrahedron and
+eight per Q1 hexahedron. Splitting each brick into six tetrahedra triples
+the number of constitutive updates per evaluation at fixed grid spacing.
+Use [local refinement](meshes.md#refine-a-3d-rift-path) to concentrate the
+fine tetrahedra where you expect fracture.
 
 ## Loads and kinematics
 

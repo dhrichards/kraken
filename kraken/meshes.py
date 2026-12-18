@@ -1,6 +1,6 @@
 """DOLFINx mesh refinement in scaled coordinates.
 
-Use refine_by_area to refine selected triangles before solver setup.
+Use refine_by_area to refine selected triangles or tetrahedra before solver setup.
 The active helpers use DOLFINx directly and require no Gmsh installation.
 """
 
@@ -450,7 +450,7 @@ def fenicsx_refined_mesh(L,small_size,
     
 
 def refine_by_area(msh, cell_criterion, n_div=1):
-    """Refine marked cells and return the resulting mesh.
+    """Refine marked triangles or tetrahedra and return the resulting mesh.
 
     At each pass `cell_criterion` receives a coordinate array of cell
     midpoints with one column per locally owned cell. Return a Boolean mask

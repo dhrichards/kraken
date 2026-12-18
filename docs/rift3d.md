@@ -31,8 +31,9 @@ e_{n+1} &= e_{\rm tr}-\Delta q,\\
 $$
 
 Here $e$ is elastic strain and $s$ is the deviator of the final
-damage-dependent stress. The local update acts at eight Gauss points
-per hexahedron. The mechanical solve has only nodal displacement
+damage-dependent stress. The local update acts at eight quadrature
+points per hexahedron or four per [tetrahedron](api/meshes.md#refine-a-3d-rift-path).
+The mechanical solve has only nodal displacement
 unknowns. The accumulated viscous strain is rotated and retained as
 a diagnostic. The example starts at zero duration to establish a wet
 elastic equilibrium, then uses 0.1 day intervals.
@@ -45,7 +46,9 @@ and a normal from the assembly mesh. Crack pressure uses the assembly
 mesh elevation. The default flotation level for the tutorial is $0.9H$.
 
 At acceptance the solver updates the geometry and checks the signed
-Jacobian relative to the original cell at the Gauss points and corners.
+Jacobian relative to the original cell. Hexahedra are checked at the
+quadrature points and corners. Each P1 tetrahedron has a constant
+Jacobian, so one check covers the whole cell.
 A sign reversal or non-finite value rejects the candidate. The mesh
 retains its connectivity. For the separate adaptive controller,
 [variable-step BDF2](api/base.md#adaptive-stepping-for-a-floating-shelf)

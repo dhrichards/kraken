@@ -14,14 +14,17 @@ from kraken.momentum import TensorQuadrature
 from kraken.momentum.tensorquadrature_multirate import TensorMultirate
 
 comm = MPI.COMM_WORLD
+VOLUME_CELLS = (mesh.CellType.hexahedron, mesh.CellType.tetrahedron)
+CELLS = (mesh.CellType.quadrilateral, *VOLUME_CELLS)
 
 
-def shear(dim, linear, nonlinear, *, total=False):
+def shear(cell_type, linear, nonlinear, *, total=False):
     grid = (
-        mesh.create_unit_square(comm, 4, 4, cell_type=mesh.CellType.quadrilateral)
-        if dim == 2
-        else mesh.create_unit_cube(comm, 4, 3, 4, cell_type=mesh.CellType.hexahedron)
+        mesh.create_unit_square(comm, 4, 4, cell_type=cell_type)
+        if cell_type == mesh.CellType.quadrilateral
+        else mesh.create_unit_cube(comm, 4, 3, 4, cell_type=cell_type)
     )
+    dim = grid.geometry.dim
     sim = Simulation(grid)
     sim.order, sim.quad_degree = 1, 2
     p = sim.params
@@ -62,13 +65,14 @@ def exact(trial, dt):
     return r * trial
 
 
-@pytest.mark.parametrize("dim", [2, 3])
+@pytest.mark.parametrize("cell_type", CELLS)
 @pytest.mark.parametrize("linear", ["lu", "amg"])
 @pytest.mark.parametrize("nonlinear", ["snes", "staggered"])
-def test_bdf2_shear(dim, linear, nonlinear):
+def test_bdf2_shear(cell_type, linear, nonlinear):
     assert TensorMultirate is TensorQuadrature
-    sim, support = shear(dim, linear, nonlinear)
+    sim, support = shear(cell_type, linear, nonlinear)
     m, p = sim.momentum, sim.params
+    dim = sim.msh.geometry.dim
     n = 3 if dim == 2 else 6
     assert m._C.ufl_shape == (n, n)
     assert m._s.ufl_shape == (n,)
@@ -110,8 +114,9 @@ def test_bdf2_shear(dim, linear, nonlinear):
         assert not sim.damage.d.x.array.any()
 
 
-def test_volume_retry():
-    sim, support = shear(3, "lu", "staggered", total=True)
+@pytest.mark.parametrize("cell_type", VOLUME_CELLS)
+def test_volume_retry(cell_type):
+    sim, support = shear(cell_type, "lu", "staggered", total=True)
     m = sim.momentum
     prescribe(support, 0.05)
     sim.advance_multirate()
@@ -138,6 +143,24 @@ def test_volume_retry():
     )
 
 
+def test_tetrahedron_damage_quadrature():
+    """Uniform dilation with d=x gives an exactly integrable quadratic stress."""
+    grid = mesh.create_unit_cube(comm, 3, 2, 2, cell_type=mesh.CellType.tetrahedron)
+    sim = Simulation(grid)
+    sim.order, sim.quad_degree = 1, 2
+    sim.params.dt.value = 0.0
+    sim.setup(partial(TensorQuadrature, wet=False), AT1)
+    m, p = sim.momentum, sim.params
+    m.w.interpolate(lambda x: 0.1 * x)
+    sim.damage.d.interpolate(lambda x: x[0])
+    m.refresh()
+    stress = fem.assemble_scalar(fem.form(m.σ[0, 0] * sim.dx))
+    nu, k = float(p.ν.value), float(p.ge_tol.value)
+    intact = 0.1 * (2 + 6 * nu / (1 - 2 * nu))
+    expected = intact * (k + (1 - k) / 3)
+    assert comm.allreduce(stress, op=MPI.SUM) == pytest.approx(expected, abs=1.0e-12)
+
+
 def test_large_plane_buffer():
     sim = Simulation(mesh.create_unit_square(comm, 32 * comm.size, 32))
     sim.params.dt.value = 0.2 * sim.params.τ_float
@@ -155,13 +178,14 @@ def test_large_plane_buffer():
         np.testing.assert_allclose(rows - rows[0], 0.0, atol=1.0e-11)
 
 
-@pytest.mark.parametrize("dim", [2, 3])
-def test_checkpoint(dim, tmp_path):
+@pytest.mark.parametrize("cell_type", CELLS)
+def test_checkpoint(cell_type, tmp_path):
     import adios4dolfinx
 
     # All MPI ranks must open the same file. Pytest allocates a directory per rank.
     filename = comm.bcast(tmp_path / "shelf.bp" if comm.rank == 0 else None, root=0)
-    sim, support = shear(dim, "lu", "staggered", total=True)
+    sim, support = shear(cell_type, "lu", "staggered", total=True)
+    dim = sim.msh.geometry.dim
     m = sim.momentum
     prescribe(support, 0.05)
     # Add dilation so loss of the saved area/volume ratio would be visible.

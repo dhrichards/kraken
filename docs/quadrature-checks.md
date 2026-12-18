@@ -15,8 +15,8 @@ run the 5 m regularisation-length iceberg and calving tutorials.
 | Can the distributed solver reproduce prescribed deformations and reject inverted cells? | [Elastic](https://github.com/dhrichards/kraken/blob/main/tests/test_elastic3d_patch.py), [viscoelastic](https://github.com/dhrichards/kraken/blob/main/tests/test_maxwell3d_patch.py) and [moving-mesh](https://github.com/dhrichards/kraken/blob/main/tests/test_updated3d_patch.py) patch tests |
 
 The tests used a real float64 DOLFINx 0.9 build with PETSc 3.22, MPI,
-MUMPS and GAMG. All 39 tests passed on one rank and on two ranks. The
-test suite includes the 2D UFL reference, all four no-tension branches,
+MUMPS and GAMG. The suite passed on one rank and on two ranks. It
+includes the 2D UFL reference, all four no-tension branches,
 finite-difference tangents, linear and cubic creep, Jaumann rotation,
 variable-step BDF2, mesh rejection, rollback, checkpoint recovery, and
 all four combinations of nonlinear and linear mechanics solvers.
@@ -26,6 +26,51 @@ solvers in both dimensions. They cover the momentum stall counter,
 rejection of out-of-bounds or nonfinite damage, and rollback and retry at
 one fifth of the failed timestep. An independent simple-shear calculation
 checks the final Newton correction.
+
+## Tetrahedra and hexahedra
+
+The moving-mesh test applies the same deformation and rotation to a
+hexahedral grid and a locally refined tetrahedral grid. It checks the
+quadrature weights against independently assembled cell volumes, tracks
+mass through the motion and rejects an inverted mesh. A tetrahedral
+dilation test prescribes $d=x$ on a unit cube to check the integral of
+the quadratic degradation function. Both cell types exercise adaptive
+stepping, rollback and restart.
+
+For a separate fracture comparison, run the [3D rift](tutorials/rift3d.py)
+once with each cell type. At the same 1,020 initial vertices the Q1 mesh
+has 704 cells and 5,632 quadrature points. The P1 mesh has 4,224 cells
+and 16,896 points. Both runs kept the furthest node with $d\geq0.8$ at
+20 m through the hold and reached 80 m after reloading. At the final
+step the root mean square difference in damage at matching material
+nodes was 0.0066 and the largest absolute difference was 0.060.
+This comparison checks one loading history at one resolution. See the
+[local refinement example](api/meshes.md#refine-a-3d-rift-path) for a
+larger domain.
+
+### Local refinement and crack position
+
+A second comparison used the same model with $W=160$ m and a 20 m
+starter along the single row at $y=0$. The openings were 0, 0.5, 1,
+1, 1 and 1.75 mm at the same times as the tutorial. Both meshes started
+with 4 × 8 × 1 bricks split into tetrahedra. Two passes of
+`refine_by_area` marked either every cell or only those with midpoint
+$|y|<20$ m. Both meshes had the same 3,072 tetrahedra in this band.
+
+| Refinement | Tetrahedra | Vertices | Outer iterations | Solve time |
+| --- | ---: | ---: | ---: | ---: |
+| Uniform, 5 m | 12,288 | 2,805 | 144 | 55.7 s |
+| Local, 5 to 20 m | 4,240 | 995 | 128 | 15.3 s |
+
+These are single-rank timings for the six coupled solves and mesh
+updates, with compiled forms cached and output excluded. Both fronts
+reached 80 m on reloading. At the final step the nodes with $d\geq0.8$
+lay on $y=0$ and $+5$ m for uniform refinement and on $y=0$ and $-5$ m
+for local refinement. Across the 765 common nodes in the band the RMS
+damage difference was 0.262, falling to 0.0034 after reflecting one
+field across the centreline. This symmetric loading allows either
+side to develop damage. Matching the front location alone can hide
+differences in the crack path.
 
 ## Archived benchmarks
 

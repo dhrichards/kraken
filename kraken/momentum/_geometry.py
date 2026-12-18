@@ -10,7 +10,7 @@ class MovingGrid:
 
     Map geometry nodes to local field indices, including ghosts. Test
     orientation relative to the initial cell at the quadrature points
-    and corners of tensor-product cells. Affine triangles need one test.
+    and corners of tensor-product cells. Affine simplices need one test.
     """
 
     def _setup_geometry(self):
@@ -29,11 +29,11 @@ class MovingGrid:
         )
         if coord.dim != self.geo_cells.shape[1]:
             raise ValueError("Moving quadrature meshes need first-order geometry")
-        # Affine triangles have one constant Jacobian. A bilinear or
+        # Affine triangles and tetrahedra have one constant Jacobian. A bilinear or
         # trilinear map needs the corner and quadrature-point checks.
         pts = (
             basix.geometry(ref)[:1]
-            if ref == basix.CellType.triangle
+            if ref in (basix.CellType.triangle, basix.CellType.tetrahedron)
             else np.vstack((self.quad_points, basix.geometry(ref)))
         )
         self._G = (
@@ -72,6 +72,8 @@ class MovingGrid:
         )
 
     def _weights(self, det):
+        # The single determinant of each affine tetrahedron broadcasts over
+        # all its quadrature points. For hexes exclude the extra corner checks.
         return abs(det[:, : len(self.quad_weights)]) * self.quad_weights
 
     def valid_mesh(self, x):

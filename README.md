@@ -32,8 +32,10 @@ boundary conditions, parameter choices and explanations of the output.
 
 - `kraken.momentum.elastic.Elasticity` solves a static adjustment on a fixed mesh.
 - `kraken.momentum.TensorQuadrature` selects plane strain or full 3D from
-  the mesh. The mesh moves on acceptance and Jaumann rotation is enabled
-  by default. Both ordinary and adaptive stepping use this same class.
+  the mesh. In 3D it supports Q1 hexahedra and [locally refined P1
+  tetrahedra](docs/api/meshes.md#refine-a-3d-rift-path). The mesh moves
+  on acceptance and Jaumann rotation is enabled by default. Both ordinary
+  and adaptive stepping use this same class.
 - `kraken.momentum.TensorUFL` is the 2D reference solver and the default
   when `Simulation.setup()` is called without arguments.
 

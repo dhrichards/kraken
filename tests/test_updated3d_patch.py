@@ -31,6 +31,19 @@ def local_exact(trial, dt):
 
 def test_updated():
     grid = mesh.create_unit_cube(comm, 6, 5, 4, cell_type=mesh.CellType.hexahedron)
+    check_updated(grid)
+
+
+def test_updated_refined_tetrahedra():
+    grid = mesh.create_unit_cube(comm, 4, 3, 2, cell_type=mesh.CellType.tetrahedron)
+    initial_count = grid.topology.index_map(3).size_global
+    grid = kr.meshes.refine_by_area(grid, lambda x: x[0] < 0.25)
+    count = grid.topology.index_map(3).size_global
+    assert initial_count < count < 8 * initial_count
+    check_updated(grid)
+
+
+def check_updated(grid):
     sim = kr.base.Simulation(grid)
     sim.order, sim.quad_degree = 1, 2
     sim.params.H.value = 40.0
@@ -46,6 +59,12 @@ def test_updated():
     solver = partial(TensorQuadrature, wet=False, total=True, inertia=False)
     sim.setup(solver, kr.damage.higherorder.AT1Bounded, [bc, lambda V: []])
     m, p = sim.momentum, sim.params
+    points = 4 if grid.topology.cell_type == mesh.CellType.tetrahedron else 8
+    assert m.weights.shape == (len(m.cells), points)
+    # Independent DG0 integration includes the reference tetrahedron's volume of 1/6.
+    reference_volumes = m.area_0[m._dg]
+    np.testing.assert_allclose(m.weights.sum(1), reference_volumes, rtol=1.0e-13)
+    np.testing.assert_allclose(comm.allreduce(m.weights.sum(), op=MPI.SUM), 1.0)
     scale = float(p.ucstar_float)
     orig = grid.geometry.x.copy()
     e = np.array([[0.12, 0.023, -0.04], [0.023, -0.1, 0.07], [-0.04, 0.07, -0.04]])
@@ -92,9 +111,7 @@ def test_updated():
                 abs(m.elastic_gp() - engineering(e)).max(),
                 abs(m.history - engineering(q)).max(),
                 abs(grid.geometry.x - target).max(),
-                abs(
-                    m.weights.sum(1) / m.area_ratio.x.array[m._dg] - abs(m.det0[:, :8]).sum(1) / 8
-                ).max(),
+                abs(m.weights.sum(1) / m.area_ratio.x.array[m._dg] - reference_volumes).max(),
                 abs(m.jmin - np.linalg.det(F)),
                 abs(m.jmax - np.linalg.det(F)),
                 abs(m.history[:, :3].sum(1)).max(),
@@ -126,3 +143,4 @@ def test_updated():
 
 if __name__ == "__main__":
     test_updated()
+    test_updated_refined_tetrahedra()

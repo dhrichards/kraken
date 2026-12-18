@@ -30,6 +30,8 @@ from kraken.numerics.maths_functions import rate_factor_np
 # Divide lengths by the thickness $H$ when constructing the mesh.
 # The 16 × 11 × 4 hexahedra have 5 m sides. An odd number across the
 # block places the centreline halfway between two rows of nodes.
+# To use P1 tetrahedra on the same grid, change `cell_type` below to
+# `mesh.CellType.tetrahedron`. Each brick then splits into six tetrahedra.
 
 # %%
 comm = MPI.COMM_WORLD
@@ -45,7 +47,7 @@ msh = mesh.create_box(
 )
 
 # %% [markdown]
-# Use first-order (Q1) elements, degree-two quadrature and bounded
+# Use first-order elements, degree-two quadrature and bounded
 # second-order AT1. For a nominal tensile strength of 100 kPa the
 # second-order relation $K_{Ic}=\sigma_t\sqrt{8\ell/[3(1-\nu^2)]}$
 # gives approximately 546 kPa $\sqrt{\mathrm{m}}$. The temperature sets
@@ -174,7 +176,7 @@ for step, opening in enumerate(openings_mm):
 # any depth. It estimates the tip to the nearest mesh interval while there
 # is a single connected rift. A separate crack ahead would also count.
 #
-# In the example run, the peak cell average of `viscous_yy_microstrain`
+# In the hexahedral run, the peak cell average of `viscous_yy_microstrain`
 # rises from 0.48 to 1.18 during the hold. The damaged length stays at
 # 20 m during that interval and reaches 80 m in the last step. Try changing
 # the last opening to 0.50 mm to continue the hold instead.

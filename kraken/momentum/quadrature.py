@@ -70,9 +70,10 @@ class TensorQuadrature(Correction, MovingGrid, QuadratureState):
     """Solve for displacement and update the constitutive state at quadrature points.
 
     The 2D defaults are SNES, MUMPS, inertia and lagged cubic fluidity.
-    In 3D use Q1 hexahedra with degree-two quadrature. Defaults are a
-    staggered displacement correction, CG with GAMG, no inertia and implicit
-    cubic creep. Adaptive stepping requests implicit creep in both dimensions.
+    In 3D use P1 tetrahedra or Q1 hexahedra with degree-two quadrature.
+    Defaults are a staggered displacement correction, CG with GAMG, no inertia
+    and implicit cubic creep. Adaptive stepping requests implicit creep in
+    both dimensions.
 
     `nonlinear="snes"` uses the full Jacobian. `nonlinear="staggered"`
     uses one symmetric correction per outer iteration. `linear="lu"` selects
@@ -97,9 +98,11 @@ class TensorQuadrature(Correction, MovingGrid, QuadratureState):
         if mesh.topology.dim != self.dim or self.dim not in (2, 3):
             raise ValueError("Use a planar mesh or a 3D volume mesh")
         if not self.plane and (
-            mesh.basix_cell() != basix.CellType.hexahedron or sim.order != 1 or sim.quad_degree != 2
+            mesh.basix_cell() not in (basix.CellType.tetrahedron, basix.CellType.hexahedron)
+            or sim.order != 1
+            or sim.quad_degree != 2
         ):
-            raise ValueError("3D requires Q1 hexahedra with quadrature degree two")
+            raise ValueError("3D requires P1 tetrahedra or Q1 hexahedra with quadrature degree two")
         if float(p.n.value) not in (1.0, 3.0) or not 0.0 < float(p.ν.value) < 0.5:
             raise ValueError("TensorQuadrature requires n=1 or 3 and 0 < nu < 0.5")
         if nonlinear is None:

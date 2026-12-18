@@ -16,7 +16,7 @@ class Simulation:
     bottom measure selects exterior facets at zero vertical coordinate.
     Set `order`, `quad_degree` and material parameters before `setup`.
     The defaults are displacement degree two and quadrature degree four.
-    For 3D TensorQuadrature use Q1 hexahedra and degree-two quadrature.
+    For 3D TensorQuadrature use P1 tetrahedra or Q1 hexahedra with degree-two quadrature.
     """
     def __init__(self, msh):
         self.msh = msh
