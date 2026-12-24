@@ -38,6 +38,9 @@ boundary conditions, parameter choices and explanations of the output.
   and adaptive stepping use this same class.
 - `kraken.momentum.TensorUFL` is the 2D reference solver and the default
   when `Simulation.setup()` is called without arguments.
+- [Periodic shelves](docs/api/boundaryconditions.md#periodic-shelf) use
+  `sim.setup_periodic_shelf(strain_rate=...)` to prescribe mean extension
+  while allowing local bending and fracture in 2D on one MPI rank.
 
 See [time stepping](docs/api/base.md) for the return flags and retry
 rules, [damage models](docs/api/damage.md) for the AT1 toughness

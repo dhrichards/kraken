@@ -109,7 +109,7 @@ To continue in a new process use a [checkpoint](plotting.md#restart-from-a-check
 
 ::: kraken.base.Simulation
     options:
-      members: [setup, use_basal_friction, fixed_point, solve_timestep, timestep, enable_multirate, advance_multirate, save_restart_state, restore_restart_state, write_checkpoint, read_checkpoint, damage_normalization, damage_increment, damage_converged]
+      members: [setup, setup_periodic_shelf, use_basal_friction, fixed_point, solve_timestep, timestep, enable_multirate, advance_multirate, save_restart_state, restore_restart_state, write_checkpoint, read_checkpoint, damage_normalization, damage_increment, damage_converged]
 
 ::: kraken.multirate.MultirateStep
     options:

@@ -245,12 +245,11 @@ class Bounded(AT2):
         self._bounded_x = self.w.x.petsc_vec.duplicate()
 
         self.update_bounds()
+        self._configure_vi(self.lower_bound.x.petsc_vec, self.upper_bound.x.petsc_vec)
 
+    def _configure_vi(self, lower, upper):
         self.solver.setType("vinewtonrsls")
-        self.solver.setVariableBounds(
-            self.lower_bound.x.petsc_vec,
-            self.upper_bound.x.petsc_vec,
-        )
+        self.solver.setVariableBounds(lower, upper)
 
         ksp = self.solver.getKSP()
         ksp.setType("preonly")
@@ -284,6 +283,9 @@ class Bounded(AT2):
                 del options[key]
 
 
+    def _solve_bounded(self):
+        self.solver.solve(None, self._bounded_x)
+
     def solve(self):
         self.w_prev_it3.x.array[:] = self.w_prev_it2.x.array[:]
         self.w_prev_it2.x.array[:] = self.w_prev_it.x.array[:]
@@ -296,7 +298,7 @@ class Bounded(AT2):
 
         try:
             self.w.x.petsc_vec.copy(self._bounded_x)
-            self.solver.solve(None, self._bounded_x)
+            self._solve_bounded()
             self._bounded_x.copy(self.w.x.petsc_vec)
             self.w.x.scatter_forward()
             self._check_bounded_result(self.d_to_W, keep_max_it=True)

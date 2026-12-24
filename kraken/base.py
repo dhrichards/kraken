@@ -89,6 +89,20 @@ class Simulation:
         
         self.momentum.setup()
         self.damage.setup()
+
+    def setup_periodic_shelf(self, *, strain_rate, initial_stress_fraction=0.5):
+        """Set up an initially intact, affine-periodic 2D shelf on one rank.
+
+        Use a flat rectangle of unit thickness with matching end nodes.
+        Set the longitudinal strain rate in inverse seconds and the initial
+        membrane stress as a fraction of the freely spreading shelf stress.
+        This selects TensorQuadrature without inertia, implicit creep and
+        bounded fourth-order AT1. Use ordinary stepping. Change the rate
+        between steps via `sim.momentum.strain_rate.value`.
+        """
+        from .periodic import setup_shelf
+
+        setup_shelf(self, strain_rate, initial_stress_fraction)
         
 
     def interpolate_from_parent(self, parent, parent_cells, bcs):
@@ -272,7 +286,8 @@ class Simulation:
             A solver failure may raise an exception or return flag −1.
 
             For cubic creep, `implicit_creep=None` uses the solver default. The
-            compiled solver lags fluidity in 2D and updates it implicitly in 3D.
+            compiled solver lags fluidity in ordinary 2D setups and updates it
+            implicitly in periodic shelves and 3D.
             Set `save=True` to write per-iteration XDMF diagnostics under `outputs/`.
             The iteration filenames repeat at the next step.
             """
@@ -374,9 +389,8 @@ class Simulation:
                 i += 1
     
                 converged = momentum_reason > 0 and self.damage_converged(i, error_L2, error_prev)
-                # In the one-correction driver, KSP only reports on the
-                # linear solve. Check the nonlinear force at the updated pair.
-                if converged and solver_kind == "ksp" and hasattr(self.momentum, "finish_stagger"):
+                # Some solvers check or correct momentum at the final damage.
+                if converged and hasattr(self.momentum, "finish_stagger"):
                     converged = self.momentum.finish_stagger()
 
                 if converged:

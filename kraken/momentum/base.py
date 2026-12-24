@@ -48,16 +48,16 @@ class Momentum:
         # self.initial_stokes()
 
 
-    def initial_infinite_shelf(self):
-        # T and P_ice must use the stress scaling of cauchy_stress().
+    def initial_infinite_shelf(self, *, stress_fraction=1.0):
         """Initialise elastic strain from a floating shelf of uniform thickness.
 
         For a horizontal shelf with base at zero and surface at one, convert
         the depth-dependent infinite-shelf stress to elastic strain at
         quadrature points. Call after setup and before the first solve. This
         sets a reference state without solving the finite-domain equilibrium.
+        `stress_fraction` scales the membrane stress, leaving overburden unchanged.
         """
-        T = self.sim.params.δ*self.sim.params.ρistar/4
+        T = stress_fraction*self.sim.params.δ*self.sim.params.ρistar/4
 
         x = ufl.SpatialCoordinate(self.sim.msh)
         z = x[self.sim.msh.geometry.dim-1]

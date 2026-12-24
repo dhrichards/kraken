@@ -92,6 +92,8 @@ class MultirateStepper:
         self.previous = self.last_step = None
 
     def _check_shelf(self):
+        if getattr(self.sim.momentum, "periodic", False):
+            raise ValueError("Periodic shelves require ordinary time stepping")
         if not self.sim.damage_on or self.sim.basal_friction:
             raise ValueError("Multirate stepping requires a floating shelf with active damage")
 

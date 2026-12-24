@@ -198,6 +198,8 @@ class QuadratureState(Momentum):
         )
         self._mesh_displacement = fem.Function(self.V)
 
+    ocean_ds = ufl.ds
+
     def _momentum_residual(self, internal_work, v, *, wet=True, inertia=True):
         """Add the body, boundary and inertia terms to the supplied stress work."""
         p = self.sim.params
@@ -209,7 +211,7 @@ class QuadratureState(Momentum):
             residual += self.pw * ufl.inner(n, v) * self.sim.marked_ds(2)
             residual += p.βstar * ufl.inner(self.du / p.dtstar, v) * self.sim.marked_ds(1)
         elif wet:
-            residual += self.pw * ufl.inner(n, v) * ufl.ds
+            residual += self.pw * ufl.inner(n, v) * self.ocean_ds
         if inertia:
             residual += p.C_inertia * self.ρ * ufl.inner(self.acceleration, v) * self.dx
         return residual
@@ -222,6 +224,9 @@ class QuadratureState(Momentum):
         # Callbacks write trial values into w; keep SNES's iterate separate.
         self._snes_x = self.w.x.petsc_vec.duplicate()
 
+    def _solve_increment(self):
+        self.solver.solve(None, self._snes_x)
+
     def solve(self):
         # Full-array copies preserve the synchronised source ghost values.
         self.fluidity_used.x.array[:] = self.fluidity_prev_it.x.array
@@ -230,7 +235,7 @@ class QuadratureState(Momentum):
         self.problem._constitutive_x = None
 
         self.w.x.petsc_vec.copy(self._snes_x)
-        self.solver.solve(None, self._snes_x)
+        self._solve_increment()
         reason = self.solver.getConvergedReason()
         if reason == -3:
             raise RuntimeError(
