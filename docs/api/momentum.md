@@ -60,6 +60,26 @@ fine tetrahedra where you expect fracture.
   before starting creep. `elastic.Elasticity` keeps the
   initial mesh fixed throughout a static adjustment.
 
+## Viscosity in broken ice
+
+Fully broken ice has almost no stiffness, so the momentum solve can stall
+there. Set a small viscosity before `sim.setup` to resist its motion.
+
+```python
+sim.params.ηcrack.value = 300.0  # Pa s
+```
+
+The added stress is $2\eta_{crack}\dot{\varepsilon}$, or
+$2\eta^*\nabla^s\Delta u^*/\Delta t^*$ in model units with
+$\eta^*=\eta_{crack}/(\mu\tau)$. It acts where the last accepted damage is
+one. The broken region therefore stays fixed during a solve. Rigid
+motion gives no stress. The term enters the force balance and its tangent.
+The elastic strain, creep rate and fracture energy exclude it.
+
+The default is zero, which leaves the term out of the forms. The option
+applies to `TensorQuadrature` and `TensorUFL` and has been tested in plane
+strain only.
+
 ## Linear and nonlinear solvers
 
 `nonlinear="snes"` uses the full Jacobian with spin and load derivatives.

@@ -43,6 +43,7 @@ class Params:
         self.crack_level_above_sea = fem.Constant(msh,default_scalar_type(0.0)) # Water level for hydrostatic pressure
         self.viscosity_tol = fem.Constant(msh,default_scalar_type(0.1)) # Viscosity regularisation
         self.β = fem.Constant(msh,default_scalar_type(0.0)) # Basal friction coefficient
+        self.ηcrack = fem.Constant(msh,default_scalar_type(0.0)) # Viscosity added inside fully broken ice
 
         self.σt = fem.Constant(msh,default_scalar_type(0.2e6)) # Tensile strength
         self.Kic = fem.Constant(msh,default_scalar_type(100e3)) # Fracture toughness
@@ -117,6 +118,11 @@ class Params:
     def ηc(self):
         """Viscosity scale μτ in Pa s."""
         return self.τ*self.μ
+
+    @property
+    def ηcrackstar(self):
+        """Crack viscosity divided by its scale."""
+        return self.ηcrack/self.ηc
     
 
     @property
