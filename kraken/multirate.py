@@ -62,6 +62,10 @@ class _RetryStep(Exception):
     """Repeat a trial after rollback with the existing nonlinear solvers."""
 
 
+class _StalledMomentum(_RetryStep):
+    """The force residual has stopped falling at steady damage."""
+
+
 class MultirateStepper:
     """Retain one previous accepted state for adaptive BDF2.
 
@@ -69,7 +73,15 @@ class MultirateStepper:
     controller always starts with a backward Euler step.
     """
 
-    def __init__(self, sim, maximum, *, growth_iterations, max_retries):
+    # A stall is `stall_passes` consecutive momentum solves that reach the SNES
+    # iteration limit, change damage by less than `stall_damage` and leave the
+    # force residual above `stall_ratio` times its value after the first.
+    stall_passes = 3
+    stall_ratio = 0.9
+    stall_damage = 1.e-6
+
+    def __init__(self, sim, maximum, *, growth_iterations, max_retries,
+                 velocity_predictor="extrapolate", retry_stalled_momentum=False):
         if not isinstance(getattr(sim, "momentum", None), TensorQuadrature) or not isinstance(
                 sim.damage, (AT1, AT1Bounded)):
             raise TypeError("Set up TensorQuadrature and lowerorder.AT1 or higherorder.AT1Bounded first")
@@ -84,6 +96,13 @@ class MultirateStepper:
                                      ("max_retries", max_retries, 0)):
             if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < minimum:
                 raise ValueError(f"{name} must be an integer >= {minimum}")
+        if velocity_predictor not in ("extrapolate", "last"):
+            raise ValueError("velocity_predictor must be 'extrapolate' or 'last'")
+        if retry_stalled_momentum and sim.momentum.solver_kind != "snes":
+            raise ValueError("retry_stalled_momentum requires nonlinear='snes'")
+        self.velocity_predictor = velocity_predictor
+        self.retry_stalled_momentum = bool(retry_stalled_momentum)
+        self._residuals = None
         self.comm = sim.msh.comm
         self.maximum = maximum
         self.growth_iterations = growth_iterations
@@ -99,7 +118,7 @@ class MultirateStepper:
         if self.comm.rank == 0:
             print(f"multirate {message}", flush=True)
 
-    def _prepare_bdf2(self, start, h):
+    def _prepare_bdf2(self, start, h, guess):
         """Set the BDF history and return the mesh origin and effective solve timestep."""
         sim, old = self.sim, self.previous
         m, d = sim.momentum, sim.damage
@@ -130,12 +149,17 @@ class MultirateStepper:
         m.w_prev_time.x.array[:] = start.displacement + beta * (
             start.displacement - old.displacement)
         velocity_change = start.velocity - old.velocity
-        # The acceleration uses the BDF history. The Newton initial guess
-        # uses the velocity extrapolated all the way to the new time.
+        # The acceleration uses the BDF history. Only the Newton initial guess
+        # depends on the predictor. "extrapolate" goes all the way to the new time.
         m.velocity_prev_time.x.array[:] = start.velocity + beta * velocity_change
         m.fluidity_prev_it.x.array[:] = np.maximum(
             0., start.fluidity + r * (start.fluidity - old.fluidity))
-        m.w.x.array[:] = dt * (start.velocity + r * velocity_change)
+        if guess == "extrapolate":
+            m.w.x.array[:] = dt * (start.velocity + r * velocity_change)
+        elif guess == "last":
+            m.w.x.array[:] = dt * start.velocity
+        else:
+            m.w.x.array[:] = 0.
         if m.total:
             m.w.x.array[:] += m.w_prev_time.x.array
         d.w.x.array[:] = start.damage + r * (start.damage - old.damage)
@@ -146,11 +170,50 @@ class MultirateStepper:
         # d.w_prev_time is the irreversibility floor at the accepted start.
         return origin, dt
 
+    def check_momentum(self, i, error, reason, iterations):
+        """Raise once the force residual stalls in a step that can be restarted."""
+        if self._residuals is None:
+            return
+        norm = self.sim.momentum.solver.getFunctionNorm()
+        if (reason != PETSc.SNES.ConvergedReason.DIVERGED_MAX_IT or iterations == 0
+                or not error < min(self.stall_damage, self.sim.tol)
+                or not np.isfinite(norm)):
+            self._residuals = []
+            return
+        self._residuals = (self._residuals + [norm])[-self.stall_passes:]
+        first, *later = self._residuals
+        if len(self._residuals) == self.stall_passes and min(later) >= self.stall_ratio * first:
+            raise _StalledMomentum(f"momentum stalled at outer iteration {i}, "
+                                   f"damage change={error:.3e}, force residual={norm:.3e}")
+
+    def _solve(self, start, h):
+        """Solve one trial, restarting stalled BDF2 steps from simpler guesses."""
+        sim, m = self.sim, self.sim.momentum
+        if self.previous is None:
+            sim.params.dt.value = h * sim.params.τ_float
+            return None, *sim.fixed_point(implicit_creep=True)
+
+        guesses = [self.velocity_predictor]
+        if self.retry_stalled_momentum:
+            guesses += ["last", "rest"] if guesses[0] == "extrapolate" else ["rest"]
+        for guess, following in zip(guesses, guesses[1:] + [None]):
+            origin, dt = self._prepare_bdf2(start, h, guess)
+            sim.params.dt.value = dt * sim.params.τ_float
+            self._residuals = [] if self.retry_stalled_momentum else None
+            try:
+                return origin, *sim.fixed_point(implicit_creep=True)
+            except _StalledMomentum as exc:
+                if following is None:
+                    raise
+                sim._restore_restart_state()
+                m._update_cell_areas()
+                self._log(f"restart dtstar={h:g} from velocity guess '{following}': {exc}")
+            finally:
+                self._residuals = None
+
     def _attempt(self, start, h):
         sim, m = self.sim, self.sim.momentum
-        origin, dt = self._prepare_bdf2(start, h) if self.previous is not None else (None, h)
-        sim.params.dt.value = dt * sim.params.τ_float
-        flag, iterations = sim.fixed_point(implicit_creep=True)
+        origin, flag, iterations = self._solve(start, h)
         if flag == 2:
             raise _RetryStep(f"outer iteration limit reached ({iterations}), "
                              f"last momentum {m.solver_kind.upper()} reason={m.solver.getConvergedReason()}")

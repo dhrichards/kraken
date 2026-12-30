@@ -137,6 +137,7 @@ class Simulation:
 
 
     def enable_multirate(self, *, max_dtstar=512., growth_iterations=None, max_retries=30,
+                         velocity_predictor="extrapolate", retry_stalled_momentum=False,
                          **legacy):
         """Enable adaptive stepping from the accepted floating-shelf state.
 
@@ -149,6 +150,15 @@ class Simulation:
         success within `growth_iterations` (default 3) doubles the next step up
         to that cap. Otherwise it keeps the accepted size. Failure rolls back
         and retries at one fifth of the proposed size up to `max_retries` times.
+
+        `velocity_predictor` sets the initial guess for the momentum solve in a
+        BDF2 step. "extrapolate" uses the last two accepted velocities and "last"
+        uses the latest one. The BDF2 history is the same for both.
+
+        With `retry_stalled_momentum=True` a BDF2 step whose force residual stops
+        falling while damage is steady restarts at the same size, first from the
+        last velocity and then from rest. The usual reduction follows if every
+        guess stalls. Requires the SNES momentum solver.
         """
         from .multirate import MultirateStepper
         from warnings import warn
@@ -170,6 +180,8 @@ class Simulation:
             self, max_dtstar,
             growth_iterations=3 if growth_iterations is None else growth_iterations,
             max_retries=max_retries,
+            velocity_predictor=velocity_predictor,
+            retry_stalled_momentum=retry_stalled_momentum,
         )
 
     def advance_multirate(self):
@@ -366,6 +378,9 @@ class Simulation:
                         )
                 else:
                     stalled_passes = 0
+
+                if self._multirate is not None:
+                    self._multirate.check_momentum(i, error_L2, momentum_reason, momentum_its)
                 
                 if stop_bottom and momentum_reason > 0 and L2_bottom > 0.05:
                     return 3, i

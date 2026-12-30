@@ -69,6 +69,18 @@ The library default cap is 512. The calving tutorial uses 32.
   After `max_retries` (default 30), the controller restores the last
   accepted state and raises `RuntimeError`.
 
+Two options change how a BDF2 step starts its momentum solve. Neither
+changes the equations or tolerances.
+
+- `velocity_predictor="last"` starts from the last accepted velocity. The
+  default `"extrapolate"` uses the last two.
+- `retry_stalled_momentum=True` watches for three successive momentum
+  solves that reach the iteration limit with steady damage and a force
+  residual that falls by less than 10%. It then restarts the step at the
+  same interval from the last velocity, and next from rest. If those also
+  stall, the usual reduction follows. A restart is not counted in
+  `step.attempts`. This option needs the SNES momentum solver.
+
 `step.dtstar` is the elapsed dimensionless time. The interval used
 internally for the BDF2 constitutive solve can differ. `step.iterations`
 counts outer iterations on the accepted attempt and `step.attempts`
