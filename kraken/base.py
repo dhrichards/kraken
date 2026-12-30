@@ -17,6 +17,8 @@ class Simulation:
     Set `order`, `quad_degree` and material parameters before `setup`.
     The defaults are displacement degree two and quadrature degree four.
     For 3D TensorQuadrature use P1 tetrahedra or Q1 hexahedra with degree-two quadrature.
+    Set `check_force` to accept a coupled solve only when the forces also balance
+    at the final damage.
     """
     def __init__(self, msh):
         self.msh = msh
@@ -33,6 +35,7 @@ class Simulation:
         self.tol = 5e-6
         self.min_its = 2
         self.max_its = 300
+        self.check_force = False
 
         self.basal_friction = False
 
@@ -389,9 +392,8 @@ class Simulation:
                 i += 1
     
                 converged = momentum_reason > 0 and self.damage_converged(i, error_L2, error_prev)
-                # In the one-correction driver, KSP only reports on the
-                # linear solve. Check the nonlinear force at the updated pair.
-                if converged and solver_kind == "ksp" and hasattr(self.momentum, "finish_stagger"):
+                # Some solvers check or correct momentum at the final damage.
+                if converged and hasattr(self.momentum, "finish_stagger"):
                     converged = self.momentum.finish_stagger()
 
                 if converged:

@@ -356,8 +356,13 @@ class TensorQuadrature(Correction, MovingGrid, QuadratureState):
         return max(self.force_tolerance, self.force_rtol * self.pre_norm)
 
     def finish_stagger(self):
-        # Re-evaluate at the new damage before committing material history.
-        """Re-evaluate the nonlinear residual at the updated displacement and damage."""
+        """Check the force residual at the final displacement and damage.
+
+        A single linear correction always needs this check. The SNES solver
+        makes it when `sim.check_force` is set.
+        """
+        if self.solver_kind != "ksp":
+            return super().finish_stagger()
         return self.residual() <= self.force_limit()
 
     def sync_q(self):

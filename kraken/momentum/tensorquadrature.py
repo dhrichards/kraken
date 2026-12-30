@@ -269,6 +269,21 @@ class QuadratureState(Momentum):
         self.fluidity_prev_it.interpolate(self._fluidity_expr)
         self.fluidity_prev_it.x.scatter_forward()
 
+    def finish_stagger(self):
+        """With `sim.check_force`, test the force balance at the final damage.
+
+        The momentum solve precedes the damage solve in each outer iteration.
+        This repeats the material update at the new damage and leaves it in
+        place, so an accepted elastic strain also belongs to that damage.
+        """
+        if not self.sim.check_force:
+            return True
+        self.problem._constitutive_x = None
+        F = self.solver.getFunction()[0]
+        self.problem.F(self.solver, self._snes_x, F)
+        self.force = F.norm()
+        return self.force <= self.force_tolerance
+
 
     def _update_cell_areas(self):
         area_vec = fem.assemble_vector(self.cell_area_form)

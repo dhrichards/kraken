@@ -112,6 +112,13 @@ After a staggered correction, Kraken also checks the nonlinear force
 residual at the updated displacement and damage. Its limit is the larger
 of $10^{-10}$ and $10^{-8}$ times the residual norm before correction.
 
+The SNES solver balances forces before the damage solve in each outer
+iteration. The last damage change is therefore below `sim.tol` but is not
+rechecked. Set `sim.check_force = True` to accept a step only when the
+force residual at the final damage is also at most $10^{-10}$. Otherwise
+the outer iteration continues, which costs extra passes. The option covers
+`TensorQuadrature` and `TensorUFL`.
+
 See [return flags and retries](base.md#return-flags) for how the coupled
 solver reports a trial to the time integrator.
 
