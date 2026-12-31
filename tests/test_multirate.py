@@ -4,6 +4,7 @@ from unittest.mock import patch
 import numpy as np
 from dolfinx import mesh
 from mpi4py import MPI
+from petsc4py import PETSc
 
 from kraken.base import Simulation
 from kraken.damage.higherorder import AT1Bounded
@@ -132,3 +133,64 @@ class TestMultirate(unittest.TestCase):
         with patch.object(sim, "fixed_point", return_value=(1, 2)):
             step = sim.advance_multirate()
             self.assertEqual((step.dtstar, step.attempts), (2., 1))
+
+    def _guesses(self, norms, **options):
+        """Drive one BDF2 step with prescribed momentum residuals and record each guess.
+
+        A residual of None is a converged solve. Every solve leaves damage unchanged.
+        """
+        sim, m = self.sim, self.sim.momentum
+        sim.enable_multirate(max_retries=0, **options)
+        with patch.object(sim, "fixed_point", return_value=(1, 4)):
+            sim.advance_multirate()
+            sim.advance_multirate()
+        # Accepted velocities 1 then 3 at equal steps, so extrapolation gives 5.
+        sim._multirate.previous.velocity[:] = 1.
+        m.velocity_prev_time.x.array[:] = 3.
+        velocities, norms = [], iter(norms)
+        with patch.object(m, "solver") as solver, patch.object(sim.damage, "solve"):
+
+            def solve(*args):
+                velocities.append(m.w.x.array[0] / float(sim.params.dt.value / sim.params.τ_float))
+                norm = next(norms)
+                ok = norm is None
+                solver.getConvergedReason.return_value = (
+                    2 if ok else PETSc.SNES.ConvergedReason.DIVERGED_MAX_IT)
+                solver.getIterationNumber.return_value = 1 if ok else 15
+                solver.getFunctionNorm.return_value = 1.e-12 if ok else norm
+
+            solver.solve.side_effect = solve
+            step = sim.advance_multirate()
+        return velocities, step
+
+    def test_velocity_predictor_changes_only_the_guess(self):
+        for name, expected in (("extrapolate", 5.), ("last", 3.)):
+            with self.subTest(name=name):
+                velocities, step = self._guesses([None, None], velocity_predictor=name)
+                np.testing.assert_allclose(velocities[0], expected)
+                self.assertEqual((step.dtstar, step.attempts), (2., 1))
+        with self.assertRaisesRegex(ValueError, "velocity_predictor"):
+            self.sim.enable_multirate(velocity_predictor="zero")
+
+    def test_stalled_momentum_restarts_at_the_same_step(self):
+        flat = [1., .95, .94]
+        velocities, step = self._guesses(flat + flat + [None, None], retry_stalled_momentum=True)
+        np.testing.assert_allclose([velocities[i] for i in (0, 3, 6)], [5., 3., 0.])
+        self.assertEqual((step.dtstar, step.attempts, step.iterations), (2., 1, 2))
+
+        velocities, step = self._guesses(flat + [None, None], velocity_predictor="last",
+                                         retry_stalled_momentum=True)
+        np.testing.assert_allclose([velocities[i] for i in (0, 3)], [3., 0.])
+
+    def test_falling_residual_is_left_to_converge(self):
+        velocities, step = self._guesses([1., .8, .6, .4, None], retry_stalled_momentum=True)
+        self.assertEqual((len(velocities), step.iterations), (5, 5))
+
+    def test_stalls_are_ignored_by_default(self):
+        velocities, step = self._guesses([1.] * 5 + [None])
+        self.assertEqual((len(velocities), step.iterations), (6, 6))
+
+    def test_exhausted_guesses_reduce_the_step(self):
+        with self.assertRaisesRegex(RuntimeError, "momentum stalled"):
+            self._guesses([1.] * 9, retry_stalled_momentum=True)
+        self.assertIsNone(self.sim._multirate._residuals)

@@ -60,6 +60,26 @@ fine tetrahedra where you expect fracture.
   before starting creep. `elastic.Elasticity` keeps the
   initial mesh fixed throughout a static adjustment.
 
+## Viscosity in broken ice
+
+Fully broken ice has almost no stiffness, so the momentum solve can stall
+there. Set a small viscosity before `sim.setup` to resist its motion.
+
+```python
+sim.params.ηcrack.value = 300.0  # Pa s
+```
+
+The added stress is $2\eta_{crack}\dot{\varepsilon}$, or
+$2\eta^*\nabla^s\Delta u^*/\Delta t^*$ in model units with
+$\eta^*=\eta_{crack}/(\mu\tau)$. It acts where the last accepted damage is
+one. The broken region therefore stays fixed during a solve. Rigid
+motion gives no stress. The term enters the force balance and its tangent.
+The elastic strain, creep rate and fracture energy exclude it.
+
+The default is zero, which leaves the term out of the forms. The option
+applies to `TensorQuadrature` and `TensorUFL` and has been tested in plane
+strain only.
+
 ## Linear and nonlinear solvers
 
 `nonlinear="snes"` uses the full Jacobian with spin and load derivatives.
@@ -91,6 +111,13 @@ of −3 fails the solve. KSP uses separate linear convergence reasons.
 After a staggered correction, Kraken also checks the nonlinear force
 residual at the updated displacement and damage. Its limit is the larger
 of $10^{-10}$ and $10^{-8}$ times the residual norm before correction.
+
+The SNES solver balances forces before the damage solve in each outer
+iteration. The last damage change is therefore below `sim.tol` but is not
+rechecked. Set `sim.check_force = True` to accept a step only when the
+force residual at the final damage is also at most $10^{-10}$. Otherwise
+the outer iteration continues, which costs extra passes. The option covers
+`TensorQuadrature` and `TensorUFL`.
 
 See [return flags and retries](base.md#return-flags) for how the coupled
 solver reports a trial to the time integrator.

@@ -221,6 +221,10 @@ class TensorQuadrature(Correction, MovingGrid, QuadratureState):
                     mass = friction if mass is None else mass + friction
                 term = ufl.derivative(mass, self.w, dw)
                 extra = term if extra is None else extra + term
+            if self.crack_viscosity:
+                drag = ufl.inner(self.σcrack, ufl.sym(mf.L(v))) * self.dx
+                term = ufl.derivative(drag, self.w, dw)
+                extra = term if extra is None else extra + term
         self.J = ufl.dot(Bv, ufl.dot(self._C, Bdu)) * self.dx
         if extra is not None:
             self.J += extra
@@ -296,8 +300,9 @@ class TensorQuadrature(Correction, MovingGrid, QuadratureState):
             raise ValueError("Require positive A0, n=1 or 3 and nonnegative dt")
         if not 0.0 < float(p.ν.value) < 0.5:
             raise ValueError("Require 0 < nu < 0.5")
-        if dt == 0 and (self.inertia or self.sim.basal_friction):
-            raise ValueError("Zero duration requires quasistatic, frictionless mechanics")
+        if dt == 0 and (self.inertia or self.sim.basal_friction or self.crack_viscosity):
+            raise ValueError("Zero duration requires quasistatic, frictionless mechanics "
+                             "without crack viscosity")
         theta = 0.0 if float(p.n.value) == 1.0 else float(self.creep_newton_weight.value)
         if not 0.0 <= theta <= 1.0:
             raise ValueError("Require 0 <= creep_newton_weight <= 1")
@@ -351,8 +356,13 @@ class TensorQuadrature(Correction, MovingGrid, QuadratureState):
         return max(self.force_tolerance, self.force_rtol * self.pre_norm)
 
     def finish_stagger(self):
-        # Re-evaluate at the new damage before committing material history.
-        """Re-evaluate the nonlinear residual at the updated displacement and damage."""
+        """Check the force residual at the final displacement and damage.
+
+        A single linear correction always needs this check. The SNES solver
+        makes it when `sim.check_force` is set.
+        """
+        if self.solver_kind != "ksp":
+            return super().finish_stagger()
         return self.residual() <= self.force_limit()
 
     def sync_q(self):

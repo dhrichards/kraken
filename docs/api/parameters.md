@@ -23,6 +23,7 @@ coefficient objects.
 | `crack_level_above_sea` | 0 m | Crack water level relative to sea level |
 | `patm` | 0 Pa | Atmospheric pressure offset |
 | `β` | 0 Pa s m⁻¹ | Linear basal drag coefficient when enabled |
+| `ηcrack` | 0 Pa s | [Viscosity added inside fully broken ice](momentum.md#viscosity-in-broken-ice) |
 | `ge_tol` | $10^{-12}$ | Residual elastic stiffness fraction |
 
 These are library defaults. The tutorials set their own values.
@@ -64,6 +65,7 @@ stress and time without reducing the physical ice density.
 | `p.uc` | Displacement in m | $H p_c/\mu$ |
 | `p.Hc` | Energy density in J m⁻³ | $p_c^2/\mu$ |
 | `p.τ` | Time in s | $1/(A_0\mu p_c^{n-1})$ |
+| `p.ηc` | Viscosity in Pa s | $\mu\tau$ |
 
 Here $\mu=E/[2(1+\nu)]$. Use `p.τ_float` and `p.ucstar_float` in
 numerical Python expressions. Use the UFL properties in forms and output

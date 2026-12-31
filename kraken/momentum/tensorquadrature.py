@@ -181,6 +181,12 @@ class QuadratureState(Momentum):
             / self.sim.params.dtstar
         )
 
+        # Leave the crack viscosity out of the forms unless it is set.
+        ηcrack = float(self.sim.params.ηcrack.value)
+        if not (np.isfinite(ηcrack) and ηcrack >= 0.0):
+            raise ValueError("ηcrack must be finite and nonnegative")
+        self.crack_viscosity = ηcrack > 0.0
+
     def _setup_history_expressions(self):
 
         # Reuse interpolation kernels and geometry-space storage. Expressions
@@ -198,6 +204,18 @@ class QuadratureState(Momentum):
         )
         self._mesh_displacement = fem.Function(self.V)
 
+    @property
+    def σcrack(self):
+        """Viscous stress inside fully broken ice, in model units.
+
+        Acts where the last accepted damage is one, so the broken region stays
+        fixed during nonlinear iterations and retries. Rigid motion gives no
+        stress. The Maxwell history, fluidity and fracture energy exclude it.
+        """
+        p = self.sim.params
+        broken = ufl.conditional(ufl.ge(self.sim.damage.d_prev_time, 1 - 1e-10), 1.0, 0.0)
+        return 2 * p.ηcrackstar * broken * ufl.sym(mf.L(self.du)) / p.dtstar
+
     def _momentum_residual(self, internal_work, v, *, wet=True, inertia=True):
         """Add the body, boundary and inertia terms to the supplied stress work."""
         p = self.sim.params
@@ -212,6 +230,8 @@ class QuadratureState(Momentum):
             residual += self.pw * ufl.inner(n, v) * ufl.ds
         if inertia:
             residual += p.C_inertia * self.ρ * ufl.inner(self.acceleration, v) * self.dx
+        if self.crack_viscosity:
+            residual += ufl.inner(self.σcrack, ufl.sym(mf.L(v))) * self.dx
         return residual
 
     def setup_solver(self):
@@ -248,6 +268,21 @@ class QuadratureState(Momentum):
 
         self.fluidity_prev_it.interpolate(self._fluidity_expr)
         self.fluidity_prev_it.x.scatter_forward()
+
+    def finish_stagger(self):
+        """With `sim.check_force`, test the force balance at the final damage.
+
+        The momentum solve precedes the damage solve in each outer iteration.
+        This repeats the material update at the new damage and leaves it in
+        place, so an accepted elastic strain also belongs to that damage.
+        """
+        if not self.sim.check_force:
+            return True
+        self.problem._constitutive_x = None
+        F = self.solver.getFunction()[0]
+        self.problem.F(self.solver, self._snes_x, F)
+        self.force = F.norm()
+        return self.force <= self.force_tolerance
 
 
     def _update_cell_areas(self):

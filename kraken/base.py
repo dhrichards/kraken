@@ -17,6 +17,8 @@ class Simulation:
     Set `order`, `quad_degree` and material parameters before `setup`.
     The defaults are displacement degree two and quadrature degree four.
     For 3D TensorQuadrature use P1 tetrahedra or Q1 hexahedra with degree-two quadrature.
+    Set `check_force` to accept a coupled solve only when the forces also balance
+    at the final damage.
     """
     def __init__(self, msh):
         self.msh = msh
@@ -33,6 +35,7 @@ class Simulation:
         self.tol = 5e-6
         self.min_its = 2
         self.max_its = 300
+        self.check_force = False
 
         self.basal_friction = False
 
@@ -137,6 +140,7 @@ class Simulation:
 
 
     def enable_multirate(self, *, max_dtstar=512., growth_iterations=None, max_retries=30,
+                         velocity_predictor="extrapolate", retry_stalled_momentum=False,
                          **legacy):
         """Enable adaptive stepping from the accepted floating-shelf state.
 
@@ -149,6 +153,15 @@ class Simulation:
         success within `growth_iterations` (default 3) doubles the next step up
         to that cap. Otherwise it keeps the accepted size. Failure rolls back
         and retries at one fifth of the proposed size up to `max_retries` times.
+
+        `velocity_predictor` sets the initial guess for the momentum solve in a
+        BDF2 step. "extrapolate" uses the last two accepted velocities and "last"
+        uses the latest one. The BDF2 history is the same for both.
+
+        With `retry_stalled_momentum=True` a BDF2 step whose force residual stops
+        falling while damage is steady restarts at the same size, first from the
+        last velocity and then from rest. The usual reduction follows if every
+        guess stalls. Requires the SNES momentum solver.
         """
         from .multirate import MultirateStepper
         from warnings import warn
@@ -170,6 +183,8 @@ class Simulation:
             self, max_dtstar,
             growth_iterations=3 if growth_iterations is None else growth_iterations,
             max_retries=max_retries,
+            velocity_predictor=velocity_predictor,
+            retry_stalled_momentum=retry_stalled_momentum,
         )
 
     def advance_multirate(self):
@@ -366,6 +381,9 @@ class Simulation:
                         )
                 else:
                     stalled_passes = 0
+
+                if self._multirate is not None:
+                    self._multirate.check_momentum(i, error_L2, momentum_reason, momentum_its)
                 
                 if stop_bottom and momentum_reason > 0 and L2_bottom > 0.05:
                     return 3, i
@@ -374,9 +392,8 @@ class Simulation:
                 i += 1
     
                 converged = momentum_reason > 0 and self.damage_converged(i, error_L2, error_prev)
-                # In the one-correction driver, KSP only reports on the
-                # linear solve. Check the nonlinear force at the updated pair.
-                if converged and solver_kind == "ksp" and hasattr(self.momentum, "finish_stagger"):
+                # Some solvers check or correct momentum at the final damage.
+                if converged and hasattr(self.momentum, "finish_stagger"):
                     converged = self.momentum.finish_stagger()
 
                 if converged:
